@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Подпись релиза: ключ приходит из секретов GitHub через переменные окружения.
+// Локально и в обычной debug-сборке переменных нет, и подпись не нужна.
+val keystorePath: String? = System.getenv("KEYSTORE_PATH")
+val keystorePassword: String? = System.getenv("KEY_PASSWORD")
+
 android {
     namespace = "ru.zhorik.app"
     compileSdk = 35
@@ -12,13 +17,27 @@ android {
         applicationId = "ru.zhorik.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("VERSION_NAME") ?: "0.1.0"
+    }
+
+    signingConfigs {
+        if (keystorePath != null && keystorePassword != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = "zhorik"
+                keyPassword = keystorePassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystorePath != null && keystorePassword != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
