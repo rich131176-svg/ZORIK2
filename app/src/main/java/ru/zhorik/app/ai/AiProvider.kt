@@ -1,6 +1,6 @@
 package ru.zhorik.app.ai
 
-/** Один ИИ-провайдер (GigaChat, OpenAI, ...). Приложение работает только с этим интерфейсом. */
+/** Один ИИ-провайдер (GigaChat и другие в будущем). Приложение работает только с этим интерфейсом. */
 interface AiProvider {
     val id: String
     val displayName: String
@@ -16,4 +16,5 @@ sealed interface AiResult {
     data class Failure(val kind: AiError, val message: String) : AiResult
 }
 
-enum class AiError { AUTH, RATE_LIMIT, NETWORK, UNAVAILABLE, UNKNOWN }
+/** QUOTA: закончились токены тарифа (HTTP 402). */
+enum class AiError { AUTH, QUOTA, RATE_LIMIT, NETWORK, UNAVAILABLE, UNKNOWN }
