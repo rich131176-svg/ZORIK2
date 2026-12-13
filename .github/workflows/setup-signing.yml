@@ -1,0 +1,21 @@
+name: Setup signing key
+on:
+  workflow_dispatch:
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    env:
+      EXISTING: ${{ secrets.KEYSTORE_BASE64 }}
+      GH_TOKEN: ${{ secrets.ADMIN_PAT }}
+    steps:
+      - name: Stop if key exists
+        run: |
+          if [ -n "$EXISTING" ]; then echo "Key already exists"; exit 1; fi
+      - name: Create key
+        run: |
+          PASS=$(openssl rand -hex 24)
+          echo "::add-mask::$PASS"
+          keytool -genkeypair -keystore zhorik.jks -alias zhorik -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=Zhorik 2.0"
+          base64 -w0 zhorik.jks | gh secret set KEYSTORE_BASE64 --repo "$GITHUB_REPOSITORY"
+          printf '%s' "$PASS" | gh secret set KEY_PASSWORD --repo "$GITHUB_REPOSITORY"
+          rm zhorik.jks
