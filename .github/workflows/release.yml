@@ -1,0 +1,40 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия, например 0.1.0"
+        required: true
+      code:
+        description: "Номер сборки, число, каждый раз больше"
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      VERSION_NAME: ${{ inputs.version }}
+      VERSION_CODE: ${{ inputs.code }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Decode key
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "No signing key"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zhorik.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/zhorik.jks" >> "$GITHUB_ENV"
+      - run: gradle :app:assembleRelease --stacktrace
+      - name: Publish
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "Zhorik-${VERSION_NAME}.apk"
+          gh release create "v${VERSION_NAME}" "Zhorik-${VERSION_NAME}.apk" --target "$GITHUB_SHA" --title "Жорик ${VERSION_NAME}" --notes-file "docs/release-notes/${VERSION_NAME}.md"
