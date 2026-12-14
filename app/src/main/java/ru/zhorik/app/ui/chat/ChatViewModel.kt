@@ -3,8 +3,10 @@ package ru.zhorik.app.ui.chat
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +31,11 @@ import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
+import ru.zhorik.app.tts.AndroidTtsEngine
+import ru.zhorik.app.tts.TtsEngine
+import ru.zhorik.app.tts.VoiceSettings
+import ru.zhorik.app.tts.VoiceSettingsStore
+import ru.zhorik.app.ui.settings.VoiceUiState
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -42,7 +49,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val settingsMessage: String? = null,
         val listening: Boolean = false,
         val partialText: String = "",
+        val speaking: Boolean = false,
     )
+
+    private class TtsPrep(val ready: Boolean, val message: String?)
 
     private val secrets = SecretStore(app)
     private val dao = ZhorikDatabase.get(app).chatDao()
@@ -52,10 +62,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val provider: AiProvider = gigaChat
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
+    private val tts: TtsEngine = AndroidTtsEngine(app)
+    private val voiceStore = VoiceSettingsStore(app)
     private var voiceJob: Job? = null
+    private var speakJob: Job? = null
+    private var optionsJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    private val _voiceUi = MutableStateFlow(VoiceUiState(settings = voiceStore.load()))
+    val voiceUi: StateFlow<VoiceUiState> = _voiceUi.asStateFlow()
 
     private val _conversationId = MutableStateFlow<Long?>(null)
     val conversationId: StateFlow<Long?> = _conversationId.asStateFlow()
@@ -75,34 +92,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send(text: String) {
+    /** [fromVoice] = true, если вопрос произнесён голосом: тогда ответ озвучивается. */
+    fun send(text: String, fromVoice: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty() || _ui.value.sending) return
+        stopSpeaking()
         _ui.update { it.copy(sending = true, error = null, canRetry = false) }
         viewModelScope.launch {
+            var reply: String? = null
             try {
                 val now = System.currentTimeMillis()
                 val id = _conversationId.value ?: dao.insertConversation(
                     ConversationEntity(title = clean.take(40), createdAt = now, updatedAt = now),
                 ).also { _conversationId.value = it }
                 dao.insertMessage(MessageEntity(conversationId = id, role = ROLE_USER, text = clean, createdAt = now))
-                requestReply(id)
+                reply = requestReply(id)
             } finally {
                 _ui.update { it.copy(sending = false) }
+            }
+            if (reply != null && (fromVoice || voiceStore.load().speakAllReplies)) {
+                speak(reply, continueListening = fromVoice)
             }
         }
     }
 
     /**
-     * Кнопка микрофона: первое нажатие начинает слушать, повторное во время прослушивания
-     * просит закончить и выдать услышанное. Распознанная фраза уходит в чат один раз.
+     * Кнопка микрофона: во время озвучки останавливает речь; во время прослушивания просит закончить
+     * и выдать услышанное; иначе начинает слушать. Распознанная фраза уходит в чат один раз.
      */
     fun toggleVoice() {
+        if (speakJob?.isActive == true) {
+            stopSpeaking()
+            return
+        }
         if (voiceJob?.isActive == true) {
             stt.stop()
             return
         }
-        if (_ui.value.sending) return
+        startListening()
+    }
+
+    private fun startListening() {
+        if (voiceJob?.isActive == true || _ui.value.sending) return
         _ui.update { it.copy(error = null, canRetry = false, partialText = "") }
         voiceJob = viewModelScope.launch {
             try {
@@ -110,7 +141,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     when (event) {
                         SttEvent.Listening -> _ui.update { it.copy(listening = true) }
                         is SttEvent.Partial -> _ui.update { it.copy(partialText = event.text) }
-                        is SttEvent.Final -> send(event.text)
+                        is SttEvent.Final -> send(event.text, fromVoice = true)
                         is SttEvent.Error -> _ui.update { it.copy(error = event.message, canRetry = false) }
                     }
                 }
@@ -120,9 +151,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Полностью прерывает прослушивание (например, когда приложение ушло в фон). */
+    /** Полностью прерывает прослушивание и озвучку (например, когда приложение ушло в фон). */
     fun cancelVoice() {
         voiceJob?.cancel()
+        stopSpeaking()
     }
 
     fun reportMicDenied(permanent: Boolean) {
@@ -139,27 +171,128 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.sending) return
         _ui.update { it.copy(sending = true, error = null, canRetry = false) }
         viewModelScope.launch {
+            var reply: String? = null
             try {
-                requestReply(id)
+                reply = requestReply(id)
             } finally {
                 _ui.update { it.copy(sending = false) }
             }
+            if (reply != null && voiceStore.load().speakAllReplies) speak(reply, continueListening = false)
         }
     }
 
-    private suspend fun requestReply(conversationId: Long) {
+    /** Сохраняет ответ в историю и возвращает его текст; при ошибке показывает её и возвращает null. */
+    private suspend fun requestReply(conversationId: Long): String? {
         val history = buildHistory(dao.messagesOnce(conversationId))
-        when (val result = provider.reply(history)) {
+        return when (val result = provider.reply(history)) {
             is AiResult.Success -> {
                 val now = System.currentTimeMillis()
                 dao.insertMessage(
                     MessageEntity(conversationId = conversationId, role = ROLE_ASSISTANT, text = result.text, createdAt = now),
                 )
                 dao.touch(conversationId, now)
+                result.text
             }
-            is AiResult.Failure -> _ui.update { it.copy(error = result.message, canRetry = true) }
+            is AiResult.Failure -> {
+                _ui.update { it.copy(error = result.message, canRetry = true) }
+                null
+            }
         }
     }
+
+    // ---------- Озвучка ----------
+
+    private fun speak(text: String, continueListening: Boolean) {
+        speakJob?.cancel()
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            _ui.update { it.copy(speaking = true) }
+            try {
+                val settings = voiceStore.load()
+                val prep = prepareTts(settings)
+                if (!prep.ready) {
+                    _ui.update { it.copy(error = prep.message ?: "Озвучка недоступна.", canRetry = false) }
+                    return@launch
+                }
+                if (prep.message != null) _ui.update { it.copy(error = prep.message, canRetry = false) }
+                val problem = tts.speak(text, settings.speed, settings.voiceId)
+                if (problem != null) {
+                    _ui.update { it.copy(error = problem, canRetry = false) }
+                    return@launch
+                }
+                if (continueListening && settings.keepListening) {
+                    delay(RELISTEN_DELAY_MS)
+                    startListening()
+                }
+            } finally {
+                if (speakJob === coroutineContext[Job]) _ui.update { it.copy(speaking = false) }
+            }
+        }
+        speakJob = job
+        job.start()
+    }
+
+    private fun stopSpeaking() {
+        speakJob?.cancel()
+        speakJob = null
+        tts.stop()
+        _ui.update { it.copy(speaking = false) }
+    }
+
+    /** Готовит выбранный движок; если он не запустился, пробует системный по умолчанию. */
+    private suspend fun prepareTts(settings: VoiceSettings): TtsPrep {
+        val problem = tts.prepare(settings.enginePackage) ?: return TtsPrep(true, null)
+        if (settings.enginePackage == null) return TtsPrep(false, problem)
+        return if (tts.prepare(null) == null) {
+            TtsPrep(true, "Выбранный голосовой движок не запустился, отвечаю системным голосом.")
+        } else {
+            TtsPrep(false, problem)
+        }
+    }
+
+    // ---------- Настройки голоса ----------
+
+    fun loadVoiceOptions() {
+        optionsJob?.cancel()
+        _voiceUi.update { it.copy(loading = true, message = null, engines = tts.installedEngines()) }
+        optionsJob = viewModelScope.launch {
+            val prep = prepareTts(_voiceUi.value.settings)
+            _voiceUi.update {
+                it.copy(loading = false, voices = if (prep.ready) tts.availableVoices() else emptyList(), message = prep.message)
+            }
+        }
+    }
+
+    fun setEngine(pkg: String?) {
+        stopSpeaking()
+        updateSettings { it.copy(enginePackage = pkg, voiceId = null) }
+        _voiceUi.update { it.copy(voices = emptyList()) }
+        loadVoiceOptions()
+    }
+
+    fun setVoice(id: String?) = updateSettings { it.copy(voiceId = id) }
+
+    fun setSpeed(speed: Float) = updateSettings { it.copy(speed = speed.coerceIn(0.5f, 2.0f)) }
+
+    fun setSpeakAll(on: Boolean) = updateSettings { it.copy(speakAllReplies = on) }
+
+    fun setKeepListening(on: Boolean) = updateSettings { it.copy(keepListening = on) }
+
+    /** Образец голоса: повторное нажатие во время речи останавливает её. */
+    fun testVoice() {
+        if (speakJob?.isActive == true) {
+            stopSpeaking()
+            return
+        }
+        speak("Привет! Я Жорик. Вот так я буду с тобой разговаривать.", continueListening = false)
+    }
+
+    private fun updateSettings(change: (VoiceSettings) -> VoiceSettings) {
+        val next = change(_voiceUi.value.settings)
+        voiceStore.save(next)
+        _voiceUi.update { it.copy(settings = next) }
+    }
+
+    // ---------- Остальное ----------
 
     /** Последние сообщения в пределах приблизительного лимита символов, чтобы не переполнить окно модели. */
     private fun buildHistory(rows: List<MessageEntity>): List<ChatMessage> {
@@ -176,11 +309,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newChat() {
+        stopSpeaking()
         _conversationId.value = null
         _ui.update { it.copy(error = null, canRetry = false) }
     }
 
     fun openConversation(id: Long) {
+        stopSpeaking()
         _conversationId.value = id
         _ui.update { it.copy(error = null, canRetry = false) }
     }
@@ -236,9 +371,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    override fun onCleared() {
+        tts.shutdown()
+    }
+
     private companion object {
         const val KEY_NAME = "gigachat_auth_key"
         const val MAX_HISTORY_CHARS = 24_000
+        const val RELISTEN_DELAY_MS = 400L
         const val SYSTEM_PROMPT = "Ты — Жорик, личный голосовой помощник. Отвечай по-русски, по делу и без лишней воды. Если не знаешь ответа, честно скажи об этом."
     }
 }
