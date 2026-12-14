@@ -35,6 +35,9 @@ fun SettingsScreen(
     certCount: Int,
     checking: Boolean,
     message: String?,
+    speaking: Boolean,
+    voice: VoiceUiState,
+    voiceActions: VoiceActions,
     onSaveKey: (String) -> Unit,
     onDeleteKey: () -> Unit,
     onCheck: () -> Unit,
@@ -95,6 +98,8 @@ fun SettingsScreen(
             if (message != null) {
                 Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
             }
+
+            VoiceSettingsSection(state = voice, speaking = speaking, actions = voiceActions)
 
             Text("Диагностика", style = MaterialTheme.typography.titleMedium)
             Text(
