@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,9 @@ import ru.zhorik.app.memory.ROLE_ASSISTANT
 import ru.zhorik.app.memory.ROLE_USER
 import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.security.SecretStore
+import ru.zhorik.app.stt.AndroidSpeechEngine
+import ru.zhorik.app.stt.SpeechRecognizerEngine
+import ru.zhorik.app.stt.SttEvent
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -36,6 +40,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val certCount: Int = 0,
         val checking: Boolean = false,
         val settingsMessage: String? = null,
+        val listening: Boolean = false,
+        val partialText: String = "",
     )
 
     private val secrets = SecretStore(app)
@@ -45,6 +51,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         socketFactoryProvider = { GigaChatTls.socketFactory(app) },
     )
     private val provider: AiProvider = gigaChat
+    private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
+    private var voiceJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -83,6 +91,47 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(sending = false) }
             }
         }
+    }
+
+    /**
+     * Кнопка микрофона: первое нажатие начинает слушать, повторное во время прослушивания
+     * просит закончить и выдать услышанное. Распознанная фраза уходит в чат один раз.
+     */
+    fun toggleVoice() {
+        if (voiceJob?.isActive == true) {
+            stt.stop()
+            return
+        }
+        if (_ui.value.sending) return
+        _ui.update { it.copy(error = null, canRetry = false, partialText = "") }
+        voiceJob = viewModelScope.launch {
+            try {
+                stt.listen().collect { event ->
+                    when (event) {
+                        SttEvent.Listening -> _ui.update { it.copy(listening = true) }
+                        is SttEvent.Partial -> _ui.update { it.copy(partialText = event.text) }
+                        is SttEvent.Final -> send(event.text)
+                        is SttEvent.Error -> _ui.update { it.copy(error = event.message, canRetry = false) }
+                    }
+                }
+            } finally {
+                _ui.update { it.copy(listening = false, partialText = "") }
+            }
+        }
+    }
+
+    /** Полностью прерывает прослушивание (например, когда приложение ушло в фон). */
+    fun cancelVoice() {
+        voiceJob?.cancel()
+    }
+
+    fun reportMicDenied(permanent: Boolean) {
+        val message = if (permanent) {
+            "Доступ к микрофону запрещён. Включите его: Настройки телефона → Приложения → Жорик → Разрешения → Микрофон."
+        } else {
+            "Без разрешения на микрофон голосовой ввод не работает. Нажмите на микрофон ещё раз и разрешите доступ."
+        }
+        _ui.update { it.copy(error = message, canRetry = false) }
     }
 
     fun retry() {
