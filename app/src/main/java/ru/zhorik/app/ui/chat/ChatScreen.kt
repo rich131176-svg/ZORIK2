@@ -36,10 +36,13 @@ import ru.zhorik.app.memory.ROLE_USER
 fun ChatScreen(
     messages: List<MessageEntity>,
     sending: Boolean,
+    listening: Boolean,
+    partialText: String,
     error: String?,
     canRetry: Boolean,
     hasKey: Boolean,
     onSend: (String) -> Unit,
+    onMicClick: () -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
     onNewChat: () -> Unit,
@@ -73,7 +76,7 @@ fun ChatScreen(
             ) {
                 Text(
                     if (hasKey) {
-                        "Напишите сообщение Жорику"
+                        "Напишите сообщение Жорику или нажмите на микрофон"
                     } else {
                         "Чтобы начать, откройте «Настройки» и вставьте ключ GigaChat"
                     },
@@ -109,6 +112,20 @@ fun ChatScreen(
             }
         }
 
+        if (listening) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    if (partialText.isBlank()) "Слушаю…" else "Слушаю: $partialText",
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.Bottom,
@@ -121,6 +138,10 @@ fun ChatScreen(
                 placeholder = { Text("Сообщение") },
                 maxLines = 5,
             )
+            Button(
+                onClick = onMicClick,
+                enabled = listening || !sending,
+            ) { Text(if (listening) "Стоп" else "Голос") }
             Button(
                 onClick = {
                     onSend(input)
