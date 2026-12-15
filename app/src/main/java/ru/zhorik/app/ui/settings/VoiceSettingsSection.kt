@@ -39,8 +39,9 @@ fun VoiceSettingsSection(state: VoiceUiState, speaking: Boolean, actions: VoiceA
         Text("Перебивание речи", style = MaterialTheme.typography.titleSmall)
         Text(state.bargeInStatus, style = MaterialTheme.typography.bodyMedium)
         Text(
-            "Автоматическое перебивание пока выключено. Для подготовки нужны офлайн-модели примерно на 150 МБ; " +
-                "они загружаются только после нажатия кнопки ниже.",
+            "Когда Жорик говорит, приложение может слушать микрофон и останавливать озвучку по вашей фразе. " +
+                "Для этого нужны офлайн-модели примерно на 150 МБ и разрешение на микрофон. " +
+                "Модели загружаются только после нажатия кнопки ниже.",
             style = MaterialTheme.typography.bodySmall,
         )
         OutlinedButton(
