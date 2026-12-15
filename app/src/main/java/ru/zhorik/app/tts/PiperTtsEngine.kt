@@ -70,23 +70,44 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         }
 
         val sampleRate = engine.sampleRate()
-        val track = createTrack(sampleRate)
-        currentTrack = track
+        if (sampleRate <= 0) {
+            return "Голос «${voice.title}» вернул неверную частоту аудио ($sampleRate Гц)."
+        }
+
+        var track: AudioTrack? = null
         var written = 0L
         try {
+            // Создание AudioTrack тоже может завершиться исключением на конкретном устройстве.
+            track = createTrack(sampleRate)
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                return "Не удалось инициализировать аудиоканал для голоса «${voice.title}»."
+            }
+            currentTrack = track
             track.play()
+
             for (chunk in chunks) {
                 if (!alive()) break
                 engine.generateWithCallback(text = chunk, sid = 0, speed = speed) { samples ->
                     if (!alive()) {
                         0
                     } else {
-                        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                        written += samples.size
-                        1
+                        val audioTrack = currentTrack
+                        if (audioTrack == null) {
+                            0
+                        } else {
+                            val result = audioTrack.write(
+                                samples, 0, samples.size, AudioTrack.WRITE_BLOCKING,
+                            )
+                            if (result < 0) {
+                                throw IllegalStateException("AudioTrack.write вернул код $result")
+                            }
+                            if (result > 0) written += result
+                            if (result == samples.size) 1 else 0
+                        }
                     }
                 }
             }
+
             // Ждём, пока доиграет то, что уже отправлено в динамик.
             val deadline = System.currentTimeMillis() + written * 1000L / sampleRate + 2_000L
             while (alive() && track.playbackHeadPosition.toLong() < written && System.currentTimeMillis() < deadline) {
@@ -96,10 +117,12 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return "Ошибка при озвучивании голосом «${voice.title}». (${e.javaClass.simpleName}: ${e.message})"
+            return "Ошибка при озвучивании голосом «${voice.title}». Переключитесь на системный голос. (${e.javaClass.simpleName}: ${e.message})"
         } finally {
             currentTrack = null
-            runCatching { track.pause(); track.flush(); track.release() }
+            track?.let { audioTrack ->
+                runCatching { audioTrack.pause(); audioTrack.flush(); audioTrack.release() }
+            }
         }
     }
 
@@ -133,7 +156,10 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT,
         )
-        // Буфер на ~2 секунды, чтобы запись не зависала при остановке.
+        if (minBuffer <= 0) {
+            error("Android не смог рассчитать буфер AudioTrack (код $minBuffer, частота $sampleRate Гц).")
+        }
+        // PCM_FLOAT: 4 байта на моно-сэмпл. Буфер примерно на 2 секунды.
         val buffer = maxOf(minBuffer, sampleRate * 4 * 2)
         return AudioTrack.Builder()
             .setAudioAttributes(
