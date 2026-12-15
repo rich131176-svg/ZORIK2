@@ -32,7 +32,6 @@ import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
 import ru.zhorik.app.tts.RoutingTtsEngine
-import ru.zhorik.app.tts.TtsEngine
 import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
 import ru.zhorik.app.ui.settings.VoiceUiState
@@ -62,11 +61,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val provider: AiProvider = gigaChat
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
-    private val tts: TtsEngine = RoutingTtsEngine(app)
+    private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
     private var optionsJob: Job? = null
+    private var downloadJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -211,12 +211,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val prep = prepareTts(settings)
                 if (!prep.ready) {
                     _ui.update { it.copy(error = prep.message ?: "Озвучка недоступна.", canRetry = false) }
+                    _voiceUi.update { it.copy(message = prep.message ?: "Озвучка недоступна.") }
                     return@launch
                 }
                 if (prep.message != null) _ui.update { it.copy(error = prep.message, canRetry = false) }
                 val problem = tts.speak(text, settings.speed, settings.voiceId)
                 if (problem != null) {
                     _ui.update { it.copy(error = problem, canRetry = false) }
+                    _voiceUi.update { it.copy(message = problem) }
                     return@launch
                 }
                 if (continueListening && settings.keepListening) {
@@ -264,12 +266,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setEngine(pkg: String?) {
         stopSpeaking()
+        downloadJob?.cancel()
         updateSettings { it.copy(enginePackage = pkg, voiceId = null) }
         _voiceUi.update { it.copy(voices = emptyList()) }
         loadVoiceOptions()
+        if (pkg == RoutingTtsEngine.PIPER_PACKAGE) downloadVoice(null)
     }
 
-    fun setVoice(id: String?) = updateSettings { it.copy(voiceId = id) }
+    fun setVoice(id: String?) {
+        updateSettings { it.copy(voiceId = id) }
+        if (_voiceUi.value.settings.enginePackage == RoutingTtsEngine.PIPER_PACKAGE) downloadVoice(id)
+    }
+
+    /** Скачивает выбранный голос Piper (если его ещё нет), показывая прогресс и ошибки в настройках. */
+    private fun downloadVoice(voiceId: String?) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _voiceUi.update { it.copy(message = "Проверяю голос… Если его нет на телефоне, начнётся загрузка (порядка 60–100 МБ, нужен интернет).") }
+            val problem = tts.downloadVoice(voiceId) { done, total ->
+                val mb = done / 1_000_000
+                val text = if (total > 0) "Скачиваю голос: $mb из ${total / 1_000_000} МБ…" else "Скачиваю голос: $mb МБ…"
+                _voiceUi.update { it.copy(message = text) }
+            }
+            _voiceUi.update {
+                it.copy(
+                    voices = if (it.settings.enginePackage == RoutingTtsEngine.PIPER_PACKAGE) tts.availableVoices() else it.voices,
+                    message = problem ?: "Голос готов, можно слушать образец.",
+                )
+            }
+        }
+    }
 
     fun setSpeed(speed: Float) = updateSettings { it.copy(speed = speed.coerceIn(0.5f, 2.0f)) }
 

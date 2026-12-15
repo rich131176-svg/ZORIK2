@@ -20,7 +20,7 @@ import java.io.File
 /**
  * Офлайн-озвучка голосами Piper через sherpa-onnx. Звук играет само приложение (AudioTrack),
  * поэтому речь можно мгновенно остановить, а позже подключить эхоподавление для перебивания.
- * Голос скачивается один раз при первом использовании (бесплатно).
+ * Голос скачивается один раз (бесплатно), после этого работает без интернета.
  */
 class PiperTtsEngine(context: Context) : TtsEngine {
 
@@ -34,6 +34,17 @@ class PiperTtsEngine(context: Context) : TtsEngine {
     @Volatile private var currentTrack: AudioTrack? = null
 
     override suspend fun prepare(enginePackage: String?): String? = null
+
+    /** Скачивает голос, если его ещё нет. null — голос готов, иначе текст ошибки. */
+    suspend fun ensureVoice(voiceId: String?, onProgress: (Long, Long) -> Unit): String? {
+        val voice = PiperVoice.byId(voiceId)
+        return lock.withLock {
+            withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext().job
+                storage.install(voice, { job.isActive }, onProgress)
+            }
+        }
+    }
 
     override suspend fun speak(text: String, speed: Float, voiceId: String?): String? {
         val voice = PiperVoice.byId(voiceId)
@@ -49,13 +60,13 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         val job = currentCoroutineContext().job
         fun alive() = job.isActive && !stopRequested
 
-        storage.install(voice) { alive() }?.let { return if (stopRequested) null else it }
+        storage.install(voice, { alive() })?.let { return if (stopRequested) null else it }
         if (!alive()) return null
 
         val engine = try {
             load(voice)
         } catch (e: Throwable) {
-            return "Не удалось запустить голос «${voice.title}». Выберите другой голос или системный движок."
+            return "Не удалось запустить голос «${voice.title}». Выберите другой голос или системный движок. (${e.javaClass.simpleName}: ${e.message})"
         }
 
         val sampleRate = engine.sampleRate()
@@ -85,7 +96,7 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return "Ошибка при озвучивании голосом «${voice.title}»."
+            return "Ошибка при озвучивании голосом «${voice.title}». (${e.javaClass.simpleName}: ${e.message})"
         } finally {
             currentTrack = null
             runCatching { track.pause(); track.flush(); track.release() }
@@ -152,7 +163,7 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         val installed = storage.isInstalled(it)
         TtsVoice(
             id = it.id,
-            name = if (installed) it.title else "${it.title} (скачается при первом выборе)",
+            name = if (installed) it.title else "${it.title} (не скачан)",
             isMale = true,
             needsInternet = !installed,
         )

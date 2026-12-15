@@ -4,7 +4,7 @@ import android.content.Context
 
 /**
  * Выбирает, чем озвучивать: встроенными офлайн-голосами Piper или системным движком Android.
- * Для остального приложения это один обычный [TtsEngine].
+ * Для остального приложения это обычный [TtsEngine].
  */
 class RoutingTtsEngine(context: Context) : TtsEngine {
 
@@ -26,6 +26,10 @@ class RoutingTtsEngine(context: Context) : TtsEngine {
 
     override suspend fun speak(text: String, speed: Float, voiceId: String?): String? =
         active.speak(text, speed, voiceId)
+
+    /** Скачивает голос Piper, если его ещё нет. null — готов, иначе текст ошибки. */
+    suspend fun downloadVoice(voiceId: String?, onProgress: (Long, Long) -> Unit): String? =
+        piper.ensureVoice(voiceId, onProgress)
 
     override fun stop() {
         system.stop()
