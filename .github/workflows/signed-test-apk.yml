@@ -32,6 +32,7 @@ jobs:
           keytool -list -keystore "$RUNNER_TEMP/zhorik.jks" -storepass "$KEY_PASSWORD" -alias zhorik
           echo "KEYSTORE_PATH=$RUNNER_TEMP/zhorik.jks" >> "$GITHUB_ENV"
       - name: Build signed release APK
+        # Uses the same release keystore as published RC builds.
         run: gradle :app:assembleRelease --stacktrace
       - name: Verify APK signature and version
         run: |
