@@ -75,6 +75,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val bargeInModelStorage = BargeInModelStorage(app)
     private val bargeInController = BargeInController(app, bargeInModelStorage)
     @Volatile private var currentTtsText: String = ""
+    @Volatile private var bargeInTriggered: Boolean = false
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
     private var optionsJob: Job? = null
@@ -242,6 +243,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 currentTtsText = text
                 startBargeInCaptureIfReady()
                 val problem = tts.speak(text, settings.speed, settings.voiceId)
+                if (bargeInTriggered) {
+                    // TTS was stopped by VAD; let the independent capture finish ASR before cleanup.
+                    bargeInJob?.join()
+                    return@launch
+                }
                 if (problem != null) {
                     _ui.update { it.copy(error = problem, canRetry = false) }
                     _voiceUi.update { it.copy(message = problem) }
@@ -265,6 +271,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun stopSpeaking() {
         bargeInJob?.cancel()
         bargeInJob = null
+        bargeInTriggered = false
         currentTtsText = ""
         speakJob?.cancel()
         speakJob = null
@@ -280,6 +287,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun startBargeInCaptureIfReady() {
         bargeInJob?.cancel()
         bargeInJob = null
+        bargeInTriggered = false
         if (bargeInModelStorage.installed() == null) {
             _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание выключено: сначала загрузите офлайн-модели в настройках.") }
             return
@@ -296,6 +304,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     onSpeechDetected = {
                         withContext(Dispatchers.Main.immediate) {
                             // Stop playback immediately, then keep the mic open briefly to finish ASR.
+                            bargeInTriggered = true
                             tts.stop()
                         }
                     },
