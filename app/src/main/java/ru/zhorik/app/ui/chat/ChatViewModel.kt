@@ -73,7 +73,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
     private val bargeInModelStorage = BargeInModelStorage(app)
-    private val bargeInController = BargeInController(app, bargeInModelStorage) { currentTtsText }
+    private val bargeInController = BargeInController(app, bargeInModelStorage)
     @Volatile private var currentTtsText: String = ""
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
@@ -291,13 +291,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание активно на время озвучки. Проверяю AEC на рабочей аудиосессии…") }
         bargeInJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                bargeInController.listen { phrase ->
-                    withContext(Dispatchers.Main.immediate) {
-                        // Stop playback before submitting the recognized interruption.
-                        tts.stop()
-                        send(phrase, fromVoice = true)
-                    }
-                }
+                bargeInController.listen(
+                    ttsText = currentTtsText,
+                    onSpeechDetected = {
+                        withContext(Dispatchers.Main.immediate) {
+                            // Stop playback immediately, then keep the mic open briefly to finish ASR.
+                            tts.stop()
+                        }
+                    },
+                    onInterruption = { phrase ->
+                        withContext(Dispatchers.Main.immediate) {
+                            send(phrase, fromVoice = true)
+                        }
+                    },
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
