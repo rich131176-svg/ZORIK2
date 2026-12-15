@@ -13,7 +13,7 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
     private val vad: Vad
     private val window = FloatArray(WINDOW_SIZE)
     private var filled = 0
-    private var speechStartedAtMs: Long? = null
+    private var speechSamples = 0
     private var latched = false
 
     init {
@@ -47,16 +47,15 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
             offset += count
             if (filled == WINDOW_SIZE) {
                 val probability = vad.compute(window)
-                val now = System.currentTimeMillis()
                 if (probability >= SPEECH_THRESHOLD) {
-                    val started = speechStartedAtMs ?: now.also { speechStartedAtMs = it }
-                    if (now - started >= MIN_SPEECH_HOLD_MS) {
+                    speechSamples += WINDOW_SIZE
+                    if (speechSamples >= MIN_SPEECH_SAMPLES) {
                         latched = true
                         filled = 0
                         return true
                     }
                 } else {
-                    speechStartedAtMs = null
+                    speechSamples = 0
                 }
                 filled = 0
             }
@@ -68,7 +67,7 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
     fun resetLatch() {
         latched = false
         filled = 0
-        speechStartedAtMs = null
+        speechSamples = 0
         vad.reset()
     }
 
@@ -80,5 +79,6 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
         const val WINDOW_SIZE = 512
         const val SPEECH_THRESHOLD = 0.62f
         const val MIN_SPEECH_HOLD_MS = 400L
+        const val MIN_SPEECH_SAMPLES = SAMPLE_RATE * MIN_SPEECH_HOLD_MS / 1000
     }
 }
