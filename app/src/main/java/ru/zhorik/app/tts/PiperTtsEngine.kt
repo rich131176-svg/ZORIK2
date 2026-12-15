@@ -81,7 +81,6 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         if (!alive()) return null
 
         var track: AudioTrack? = null
-        var written = 0L
         try {
             mark("загрузка голоса в память")
             val engine = load(voice)
@@ -92,26 +91,18 @@ class PiperTtsEngine(context: Context) : TtsEngine {
             currentTrack = t
             t.play()
             mark("синтез первой фразы")
-            var firstSound = true
+
+            // ВАЖНО: библиотека вызывает обратный вызов из нативного кода по имени метода invoke([F)Integer.
+            // Современный Kotlin/D8 превращает обычную лямбду в класс без такого метода, и приложение
+            // вылетает с NoSuchMethodError. Поэтому здесь явный объект, а не лямбда.
+            val sink = AudioSink(t, { alive() }) { mark("звук пошёл в динамик") }
             for (chunk in chunks) {
                 if (!alive()) break
-                engine.generateWithCallback(text = chunk, sid = 0, speed = speed) { samples ->
-                    if (!alive()) {
-                        0
-                    } else {
-                        if (firstSound) {
-                            firstSound = false
-                            mark("звук пошёл в динамик")
-                        }
-                        t.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                        written += samples.size
-                        1
-                    }
-                }
+                engine.generateWithCallback(text = chunk, sid = 0, speed = speed, callback = sink)
             }
             // Ждём, пока доиграет то, что уже отправлено в динамик.
-            val deadline = System.currentTimeMillis() + written * 1000L / sampleRate + 2_000L
-            while (alive() && t.playbackHeadPosition.toLong() < written && System.currentTimeMillis() < deadline) {
+            val deadline = System.currentTimeMillis() + sink.written * 1000L / sampleRate + 2_000L
+            while (alive() && t.playbackHeadPosition.toLong() < sink.written && System.currentTimeMillis() < deadline) {
                 delay(30)
             }
             return null
@@ -123,6 +114,27 @@ class PiperTtsEngine(context: Context) : TtsEngine {
             currentTrack = null
             track?.let { runCatching { it.pause(); it.flush(); it.release() } }
             mark(STAGE_DONE)
+        }
+    }
+
+    /** Принимает кусочки звука от библиотеки синтеза и отдаёт их в динамик. Возвращает 1 — продолжать, 0 — стоп. */
+    private class AudioSink(
+        private val track: AudioTrack,
+        private val alive: () -> Boolean,
+        private val onFirstSound: () -> Unit,
+    ) : (FloatArray) -> Int {
+        @Volatile var written = 0L
+        private var first = true
+
+        override fun invoke(samples: FloatArray): Int {
+            if (!alive()) return 0
+            if (first) {
+                first = false
+                onFirstSound()
+            }
+            track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+            written += samples.size
+            return 1
         }
     }
 
