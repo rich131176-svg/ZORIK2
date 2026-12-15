@@ -9,8 +9,9 @@ import java.io.File
 /**
  * Диагностика аварийных завершений. Без логов на компьютере пользователь видит причину прямо в приложении:
  *  - обычное исключение в коде: пишем его в файл перед падением;
- *  - сбой нативной библиотеки и прочие причины: спрашиваем у Android (с версии 11).
- * Секреты в отчёт не попадают: только тип исключения, его текст и несколько строк стека.
+ *  - сбой нативной библиотеки и прочие причины: спрашиваем у Android (с версии 11),
+ *    для нативного сбоя достаём из дампа системы имена библиотек и сообщение об остановке.
+ * Секреты в отчёт не попадают: только тип исключения, его текст и несколько строк.
  */
 object CrashLog {
 
@@ -70,7 +71,27 @@ object CrashLog {
             else -> return null
         }
         val desc = last.description.orEmpty().take(300)
-        return "Прошлый запуск завершился аварийно: $reason." + if (desc.isNotEmpty()) "\nПодробности: $desc" else ""
+        val trace = if (last.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) tombstoneHint(last) else null
+        return "Прошлый запуск завершился аварийно: $reason." +
+            (if (desc.isNotEmpty()) "\nПодробности: $desc" else "") +
+            (if (trace != null) "\nСледы сбоя:\n$trace" else "")
+    }
+
+    /**
+     * Для нативного сбоя Android отдаёт дамп (tombstone) в бинарном формате. Разбирать его полностью не нужно:
+     * достаточно вытащить текстовые куски — имена библиотек в стеке и сообщение abort.
+     */
+    private fun tombstoneHint(info: ApplicationExitInfo): String? {
+        val bytes = runCatching { info.traceInputStream?.use { it.readBytes() } }.getOrNull() ?: return null
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val keys = listOf(".so", "abort", "signal", "sig", "what()", "exception", "ort", "sherpa", "espeak", "assert", "fault")
+        val found = Regex("[\\x20-\\x7E]{6,}").findAll(text)
+            .map { it.value.trim() }
+            .filter { s -> keys.any { s.contains(it, ignoreCase = true) } }
+            .distinct()
+            .take(16)
+            .toList()
+        return if (found.isEmpty()) null else found.joinToString("\n") { it.take(140) }
     }
 
     private fun markExitSeen(app: Context) {
