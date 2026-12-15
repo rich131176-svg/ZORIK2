@@ -33,7 +33,9 @@ class BargeInController(
             val capture = BargeInAudioCapture { frame ->
                 check(frame.aecEnabled) { "AEC выключился во время захвата. Перебивание остановлено." }
                 if (!triggered) {
-                    if (vad.accept(frame.samples)) {
+                    if (frame.rms < MIN_SPEECH_RMS) {
+                        vad.resetLatch()
+                    } else if (vad.accept(frame.samples)) {
                         // Decode from the 500 ms rolling buffer, not from TTS playback history.
                         recognizer.reset()
                         val preRollText = recognizer.accept(downsampleTo8k(frame.preRoll))
@@ -87,6 +89,7 @@ class BargeInController(
     private class BargeInDetected : RuntimeException()
 
     companion object {
+        private const val MIN_SPEECH_RMS = 0.008f
         private const val POST_TRIGGER_CAPTURE_MS = 1_200L
         private const val POST_TRIGGER_SAMPLES =
             BargeInAudioCapture.SAMPLE_RATE * POST_TRIGGER_CAPTURE_MS / 1_000L
