@@ -22,6 +22,7 @@ import ru.zhorik.app.ai.ChatMessage
 import ru.zhorik.app.ai.Role
 import ru.zhorik.app.ai.gigachat.GigaChatProvider
 import ru.zhorik.app.ai.gigachat.GigaChatTls
+import ru.zhorik.app.diagnostics.CrashLog
 import ru.zhorik.app.memory.ConversationEntity
 import ru.zhorik.app.memory.MessageEntity
 import ru.zhorik.app.memory.ROLE_ASSISTANT
@@ -86,7 +87,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
-        _ui.update { it.copy(hasKey = secrets.has(KEY_NAME), certCount = GigaChatTls.bundledCertCount(app)) }
+        CrashLog.install(app)
+        // Если прошлый запуск упал, показываем причину прямо на главном экране.
+        val crash = listOfNotNull(CrashLog.takeReport(app), tts.crashReport()).joinToString("\n").ifEmpty { null }
+        _ui.update {
+            it.copy(
+                hasKey = secrets.has(KEY_NAME),
+                certCount = GigaChatTls.bundledCertCount(app),
+                error = crash,
+            )
+        }
         viewModelScope.launch {
             dao.latestConversationId()?.let { _conversationId.value = it }
         }
