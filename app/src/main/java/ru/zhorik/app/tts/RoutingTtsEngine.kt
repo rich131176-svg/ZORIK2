@@ -31,6 +31,9 @@ class RoutingTtsEngine(context: Context) : TtsEngine {
     suspend fun downloadVoice(voiceId: String?, onProgress: (Long, Long) -> Unit): String? =
         piper.ensureVoice(voiceId, onProgress)
 
+    /** Если прошлая озвучка Piper оборвалась падением приложения — текст с этапом обрыва (один раз). */
+    fun crashReport(): String? = piper.takeCrashReport()
+
     override fun stop() {
         system.stop()
         piper.stop()

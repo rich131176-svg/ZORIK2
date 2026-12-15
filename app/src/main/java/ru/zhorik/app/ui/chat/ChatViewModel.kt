@@ -259,7 +259,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         optionsJob = viewModelScope.launch {
             val prep = prepareTts(_voiceUi.value.settings)
             _voiceUi.update {
-                it.copy(loading = false, voices = if (prep.ready) tts.availableVoices() else emptyList(), message = prep.message)
+                it.copy(
+                    loading = false,
+                    voices = if (prep.ready) tts.availableVoices() else emptyList(),
+                    message = prep.message ?: tts.crashReport(),
+                )
             }
         }
     }

@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -25,6 +26,7 @@ import java.io.File
 class PiperTtsEngine(context: Context) : TtsEngine {
 
     private val storage = PiperVoiceStorage(context)
+    private val stageFile = File(context.applicationContext.filesDir, "piper-last-stage.txt")
     private val lock = Mutex()
 
     private var tts: OfflineTts? = null
@@ -46,6 +48,21 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         }
     }
 
+    /**
+     * Если прошлая озвучка оборвалась и приложение закрылось, возвращает этап, на котором это случилось.
+     * Сообщает об этом один раз.
+     */
+    fun takeCrashReport(): String? {
+        val stage = runCatching { stageFile.readText() }.getOrNull() ?: return null
+        if (stage == STAGE_DONE) return null
+        runCatching { stageFile.delete() }
+        return "Прошлая озвучка Piper оборвалась, приложение закрылось. Этап обрыва: «$stage»."
+    }
+
+    private fun mark(stage: String) {
+        runCatching { stageFile.writeText(stage) }
+    }
+
     override suspend fun speak(text: String, speed: Float, voiceId: String?): String? {
         val voice = PiperVoice.byId(voiceId)
         val chunks = SpeechText.split(SpeechText.clean(text))
@@ -63,66 +80,49 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         storage.install(voice, { alive() })?.let { return if (stopRequested) null else it }
         if (!alive()) return null
 
-        val engine = try {
-            load(voice)
-        } catch (e: Throwable) {
-            return "Не удалось запустить голос «${voice.title}». Выберите другой голос или системный движок. (${e.javaClass.simpleName}: ${e.message})"
-        }
-
-        val sampleRate = engine.sampleRate()
-        if (sampleRate <= 0) {
-            return "Голос «${voice.title}» вернул неверную частоту аудио ($sampleRate Гц)."
-        }
-
         var track: AudioTrack? = null
         var written = 0L
         try {
-            // Создание AudioTrack тоже может завершиться исключением на конкретном устройстве.
-            track = createTrack(sampleRate)
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                return "Не удалось инициализировать аудиоканал для голоса «${voice.title}»."
-            }
-            currentTrack = track
-            track.play()
-
+            mark("загрузка голоса в память")
+            val engine = load(voice)
+            mark("голос загружен, создаю динамик")
+            val sampleRate = engine.sampleRate()
+            val t = createTrack(sampleRate)
+            track = t
+            currentTrack = t
+            t.play()
+            mark("синтез первой фразы")
+            var firstSound = true
             for (chunk in chunks) {
                 if (!alive()) break
                 engine.generateWithCallback(text = chunk, sid = 0, speed = speed) { samples ->
                     if (!alive()) {
                         0
                     } else {
-                        val audioTrack = currentTrack
-                        if (audioTrack == null) {
-                            0
-                        } else {
-                            val result = audioTrack.write(
-                                samples, 0, samples.size, AudioTrack.WRITE_BLOCKING,
-                            )
-                            if (result < 0) {
-                                throw IllegalStateException("AudioTrack.write вернул код $result")
-                            }
-                            if (result > 0) written += result
-                            if (result == samples.size) 1 else 0
+                        if (firstSound) {
+                            firstSound = false
+                            mark("звук пошёл в динамик")
                         }
+                        t.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                        written += samples.size
+                        1
                     }
                 }
             }
-
             // Ждём, пока доиграет то, что уже отправлено в динамик.
             val deadline = System.currentTimeMillis() + written * 1000L / sampleRate + 2_000L
-            while (alive() && track.playbackHeadPosition.toLong() < written && System.currentTimeMillis() < deadline) {
+            while (alive() && t.playbackHeadPosition.toLong() < written && System.currentTimeMillis() < deadline) {
                 delay(30)
             }
             return null
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return "Ошибка при озвучивании голосом «${voice.title}». Переключитесь на системный голос. (${e.javaClass.simpleName}: ${e.message})"
+            return "Голос «${voice.title}» не запустился. Выберите другой голос или системный движок. (${e.javaClass.simpleName}: ${e.message})"
         } finally {
             currentTrack = null
-            track?.let { audioTrack ->
-                runCatching { audioTrack.pause(); audioTrack.flush(); audioTrack.release() }
-            }
+            track?.let { runCatching { it.pause(); it.flush(); it.release() } }
+            mark(STAGE_DONE)
         }
     }
 
@@ -156,10 +156,7 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT,
         )
-        if (minBuffer <= 0) {
-            error("Android не смог рассчитать буфер AudioTrack (код $minBuffer, частота $sampleRate Гц).")
-        }
-        // PCM_FLOAT: 4 байта на моно-сэмпл. Буфер примерно на 2 секунды.
+        // Буфер на ~2 секунды, чтобы запись не зависала при остановке.
         val buffer = maxOf(minBuffer, sampleRate * 4 * 2)
         return AudioTrack.Builder()
             .setAudioAttributes(
@@ -202,5 +199,9 @@ class PiperTtsEngine(context: Context) : TtsEngine {
         tts?.release()
         tts = null
         loadedVoice = null
+    }
+
+    private companion object {
+        const val STAGE_DONE = "готово"
     }
 }
