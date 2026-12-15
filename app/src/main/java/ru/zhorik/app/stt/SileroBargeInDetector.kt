@@ -13,7 +13,7 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
     private val vad: Vad
     private val window = FloatArray(WINDOW_SIZE)
     private var filled = 0
-    private var speechSamples = 0
+    private var speechSamples = 0L
     private var latched = false
 
     init {
@@ -48,14 +48,14 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
             if (filled == WINDOW_SIZE) {
                 val probability = vad.compute(window)
                 if (probability >= SPEECH_THRESHOLD) {
-                    speechSamples += WINDOW_SIZE
+                    speechSamples += WINDOW_SIZE.toLong()
                     if (speechSamples >= MIN_SPEECH_SAMPLES) {
                         latched = true
                         filled = 0
                         return true
                     }
                 } else {
-                    speechSamples = 0
+                    speechSamples = 0L
                 }
                 filled = 0
             }
