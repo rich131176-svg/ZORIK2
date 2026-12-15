@@ -30,6 +30,7 @@ import ru.zhorik.app.memory.ROLE_USER
 import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
+import ru.zhorik.app.stt.BargeInAudioProbe
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
 import ru.zhorik.app.tts.RoutingTtsEngine
@@ -68,6 +69,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var speakJob: Job? = null
     private var optionsJob: Job? = null
     private var downloadJob: Job? = null
+    private var audioProbeJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -264,6 +266,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Настройки голоса ----------
 
     fun loadVoiceOptions() {
+        checkBargeInAudio()
         optionsJob?.cancel()
         _voiceUi.update { it.copy(loading = true, message = null, engines = tts.installedEngines()) }
         optionsJob = viewModelScope.launch {
@@ -275,6 +278,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     message = prep.message ?: tts.crashReport(),
                 )
             }
+        }
+    }
+
+    /** Проверяет доступность AEC/NS на отдельной AudioRecord-сессии. */
+    private fun checkBargeInAudio() {
+        audioProbeJob?.cancel()
+        _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        audioProbeJob = viewModelScope.launch {
+            val result = BargeInAudioProbe.inspect()
+            _voiceUi.update { it.copy(bargeInStatus = result.message) }
         }
     }
 
