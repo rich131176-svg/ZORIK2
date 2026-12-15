@@ -31,7 +31,7 @@ import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
-import ru.zhorik.app.tts.AndroidTtsEngine
+import ru.zhorik.app.tts.RoutingTtsEngine
 import ru.zhorik.app.tts.TtsEngine
 import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
@@ -62,7 +62,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val provider: AiProvider = gigaChat
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
-    private val tts: TtsEngine = AndroidTtsEngine(app)
+    private val tts: TtsEngine = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
