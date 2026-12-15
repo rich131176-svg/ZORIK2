@@ -78,7 +78,7 @@ class SileroBargeInDetector(modelFile: File) : AutoCloseable {
         const val SAMPLE_RATE = 16_000
         const val WINDOW_SIZE = 512
         const val SPEECH_THRESHOLD = 0.62f
-        const val MIN_SPEECH_HOLD_MS = 400L
+        const val MIN_SPEECH_HOLD_MS = 240L
         const val MIN_SPEECH_SAMPLES = SAMPLE_RATE * MIN_SPEECH_HOLD_MS / 1000
     }
 }
