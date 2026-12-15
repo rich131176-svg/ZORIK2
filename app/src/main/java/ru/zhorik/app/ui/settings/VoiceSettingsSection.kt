@@ -39,10 +39,18 @@ fun VoiceSettingsSection(state: VoiceUiState, speaking: Boolean, actions: VoiceA
         Text("Перебивание речи", style = MaterialTheme.typography.titleSmall)
         Text(state.bargeInStatus, style = MaterialTheme.typography.bodyMedium)
         Text(
-            "Сейчас функция отключена: проверка AEC сама по себе не доказывает защиту от эха. " +
-                "Оставлена обычная кнопка остановки озвучки.",
+            "Автоматическое перебивание пока выключено. Для подготовки нужны офлайн-модели примерно на 150 МБ; " +
+                "они загружаются только после нажатия кнопки ниже.",
             style = MaterialTheme.typography.bodySmall,
         )
+        OutlinedButton(
+            onClick = actions.onDownloadBargeInModels,
+            enabled = !state.bargeInModelsLoading,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (state.bargeInModelsLoading) "Загружаю модели…" else "Загрузить модели перебивания")
+        }
+        Text(state.bargeInModelsStatus, style = MaterialTheme.typography.bodySmall)
 
         Text("Движок", style = MaterialTheme.typography.titleSmall)
         ChoiceRow("Системный по умолчанию", s.enginePackage == null) { actions.onEngine(null) }
@@ -70,10 +78,7 @@ fun VoiceSettingsSection(state: VoiceUiState, speaking: Boolean, actions: VoiceA
             style = MaterialTheme.typography.bodySmall,
         )
 
-        Text(
-            "Скорость речи: ${"%.1f".format(speedLocal)}×",
-            style = MaterialTheme.typography.titleSmall,
-        )
+        Text("Скорость речи: ${"%.1f".format(speedLocal)}×", style = MaterialTheme.typography.titleSmall)
         Slider(
             value = speedLocal,
             onValueChange = { speedLocal = it },
