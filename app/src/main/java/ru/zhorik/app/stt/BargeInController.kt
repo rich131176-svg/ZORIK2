@@ -36,16 +36,13 @@ class BargeInController(
                     if (frame.rms < MIN_SPEECH_RMS) {
                         vad.resetLatch()
                     } else if (vad.accept(frame.samples)) {
-                        // Decode from the 500 ms rolling buffer, not from TTS playback history.
+                        // Stop playback first. Running ASR over the 500 ms pre-roll here
+                        // delays interruption while TTS is still audible.
+                        triggered = true
+                        onSpeechDetected()
+                        // Recover the beginning of the user's phrase after playback has stopped.
                         recognizer.reset()
-                        val preRollText = recognizer.accept(downsampleTo8k(frame.preRoll))
-                        if (TtsEchoGuard.isLikelyEcho(preRollText, ttsText)) {
-                            recognizer.reset()
-                            vad.resetLatch()
-                        } else {
-                            triggered = true
-                            onSpeechDetected()
-                        }
+                        recognizer.accept(downsampleTo8k(frame.preRoll))
                     }
                 } else {
                     recognizer.accept(downsampleTo8k(frame.samples))
