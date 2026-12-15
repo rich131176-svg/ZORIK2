@@ -261,6 +261,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 bargeInJob?.cancel()
                 bargeInJob = null
                 currentTtsText = ""
+                bargeInTriggered = false
                 if (speakJob === coroutineContext[Job]) _ui.update { it.copy(speaking = false) }
             }
         }
@@ -296,7 +297,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание выключено: нет разрешения на микрофон.") }
             return
         }
-        _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание активно на время озвучки. Проверяю AEC на рабочей аудиосессии…") }
+        _voiceUi.update { it.copy(bargeInStatus = "Запускаю микрофон и проверяю AEC на рабочей аудиосессии…") }
         bargeInJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 bargeInController.listen(
