@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * Непрерывный захват микрофона для будущего barge-in.
@@ -26,6 +27,7 @@ class BargeInAudioCapture(
         val samples: FloatArray,
         /** Последние 500 мс до текущего блока, включая его. */
         val preRoll: FloatArray,
+        val rms: Float,
         val aecEnabled: Boolean,
         val noiseSuppressorEnabled: Boolean,
     )
@@ -92,6 +94,7 @@ class BargeInAudioCapture(
                     Frame(
                         samples = samples,
                         preRoll = preRoll,
+                        rms = sqrt(samples.sumOf { (it * it).toDouble() } / samples.size.coerceAtLeast(1)).toFloat(),
                         aecEnabled = aec.enabled,
                         noiseSuppressorEnabled = ns?.enabled == true,
                     ),
