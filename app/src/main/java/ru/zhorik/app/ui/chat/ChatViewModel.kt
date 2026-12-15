@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.zhorik.app.ai.AiProvider
 import ru.zhorik.app.ai.AiResult
 import ru.zhorik.app.ai.ChatMessage
@@ -31,6 +33,7 @@ import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.BargeInAudioProbe
+import ru.zhorik.app.stt.BargeInModelStorage
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
 import ru.zhorik.app.tts.RoutingTtsEngine
@@ -65,11 +68,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
+    private val bargeInModelStorage = BargeInModelStorage(app)
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
     private var optionsJob: Job? = null
     private var downloadJob: Job? = null
     private var audioProbeJob: Job? = null
+    private var bargeInModelsJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -288,6 +293,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         audioProbeJob = viewModelScope.launch {
             val result = BargeInAudioProbe.inspect()
             _voiceUi.update { it.copy(bargeInStatus = result.message) }
+        }
+    }
+
+    /** Загружает офлайн-модели только по явному нажатию в настройках. */
+    fun downloadBargeInModels() {
+        if (bargeInModelsJob?.isActive == true) return
+        if (bargeInModelStorage.installed() != null) {
+            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели уже установлены. Автоматическое перебивание пока не подключено.") }
+            return
+        }
+        bargeInModelsJob = viewModelScope.launch {
+            _voiceUi.update { it.copy(bargeInModelsLoading = true, bargeInModelsStatus = "Готовлю загрузку T-one и Silero. Нужно около 150 МБ и стабильный интернет.") }
+            val result = withContext(Dispatchers.IO) {
+                val ownerJob = coroutineContext[Job]
+                bargeInModelStorage.ensureInstalled(
+                    isActive = { ownerJob?.isActive == true },
+                    onProgress = { progress ->
+                        val doneMb = progress.downloadedBytes / 1_000_000
+                        val totalMb = if (progress.totalBytes > 0) " из " + (progress.totalBytes / 1_000_000) + " МБ" else " МБ"
+                        _voiceUi.update { it.copy(bargeInModelsStatus = "Скачиваю " + progress.fileName + ": " + doneMb + totalMb + "…") }
+                    },
+                )
+            }
+            val message = when (result) {
+                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Само перебивание пока не включено."
+                is BargeInModelStorage.Result.Failure -> result.message
+            }
+            _voiceUi.update { it.copy(bargeInModelsLoading = false, bargeInModelsStatus = message) }
         }
     }
 
