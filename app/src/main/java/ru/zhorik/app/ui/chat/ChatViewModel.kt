@@ -1,8 +1,11 @@
 package ru.zhorik.app.ui.chat
 
 import android.app.Application
+import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,6 +36,7 @@ import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.BargeInAudioProbe
+import ru.zhorik.app.stt.BargeInController
 import ru.zhorik.app.stt.BargeInModelStorage
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
@@ -69,12 +73,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
     private val bargeInModelStorage = BargeInModelStorage(app)
+    private val bargeInController = BargeInController(app, bargeInModelStorage) { currentTtsText }
+    @Volatile private var currentTtsText: String = ""
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
     private var optionsJob: Job? = null
     private var downloadJob: Job? = null
     private var audioProbeJob: Job? = null
     private var bargeInModelsJob: Job? = null
+    private var bargeInJob: Job? = null
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -232,6 +239,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (prep.message != null) _ui.update { it.copy(error = prep.message, canRetry = false) }
+                currentTtsText = text
+                startBargeInCaptureIfReady()
                 val problem = tts.speak(text, settings.speed, settings.voiceId)
                 if (problem != null) {
                     _ui.update { it.copy(error = problem, canRetry = false) }
@@ -243,6 +252,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     startListening()
                 }
             } finally {
+                bargeInJob?.cancel()
+                bargeInJob = null
+                currentTtsText = ""
                 if (speakJob === coroutineContext[Job]) _ui.update { it.copy(speaking = false) }
             }
         }
@@ -251,10 +263,51 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun stopSpeaking() {
+        bargeInJob?.cancel()
+        bargeInJob = null
+        currentTtsText = ""
         speakJob?.cancel()
         speakJob = null
         tts.stop()
         _ui.update { it.copy(speaking = false) }
+    }
+
+    /**
+     * Opens the live microphone only while TTS is playing and only when the user has
+     * explicitly installed both offline models and granted microphone permission.
+     * Failure is fail-closed: TTS continues normally, without pretending barge-in is active.
+     */
+    private fun startBargeInCaptureIfReady() {
+        bargeInJob?.cancel()
+        bargeInJob = null
+        if (bargeInModelStorage.installed() == null) {
+            _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание выключено: сначала загрузите офлайн-модели в настройках.") }
+            return
+        }
+        if (ContextCompat.checkSelfPermission(getApplication(), android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание выключено: нет разрешения на микрофон.") }
+            return
+        }
+        _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание активно на время озвучки. Проверяю AEC на рабочей аудиосессии…") }
+        bargeInJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                bargeInController.listen { phrase ->
+                    withContext(Dispatchers.Main.immediate) {
+                        // Stop playback before submitting the recognized interruption.
+                        tts.stop()
+                        send(phrase, fromVoice = true)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    _voiceUi.update {
+                        it.copy(bargeInStatus = "Автоперебивание выключено: ${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
     }
 
     /** Готовит выбранный движок; если он не запустился, пробует системный по умолчанию. */
@@ -272,6 +325,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadVoiceOptions() {
         checkBargeInAudio()
+        _voiceUi.update {
+            it.copy(
+                bargeInModelsStatus = if (bargeInModelStorage.installed() != null) {
+                    "Офлайн-модели T-one и Silero установлены."
+                } else {
+                    "Офлайн-модели перебивания ещё не загружены."
+                },
+            )
+        }
         optionsJob?.cancel()
         _voiceUi.update { it.copy(loading = true, message = null, engines = tts.installedEngines()) }
         optionsJob = viewModelScope.launch {
