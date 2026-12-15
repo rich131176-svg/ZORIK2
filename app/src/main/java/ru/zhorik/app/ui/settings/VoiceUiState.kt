@@ -10,6 +10,7 @@ data class VoiceUiState(
     val voices: List<TtsVoice> = emptyList(),
     val loading: Boolean = false,
     val message: String? = null,
+    val bargeInStatus: String = "Проверка эхоподавления ещё не выполнялась.",
 )
 
 data class VoiceActions(
