@@ -36,6 +36,14 @@ fun VoiceSettingsSection(state: VoiceUiState, speaking: Boolean, actions: VoiceA
             style = MaterialTheme.typography.bodyMedium,
         )
 
+        Text("Перебивание речи", style = MaterialTheme.typography.titleSmall)
+        Text(state.bargeInStatus, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "Сейчас функция отключена: проверка AEC сама по себе не доказывает защиту от эха. " +
+                "Оставлена обычная кнопка остановки озвучки.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+
         Text("Движок", style = MaterialTheme.typography.titleSmall)
         ChoiceRow("Системный по умолчанию", s.enginePackage == null) { actions.onEngine(null) }
         state.engines.forEach { e ->
