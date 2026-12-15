@@ -8,15 +8,15 @@ import com.k2fsa.sherpa.onnx.OnlineToneCtcModelConfig
 import java.io.File
 
 /**
- * Streaming Russian T-one recognizer. Model files are supplied by the caller;
- * this class never silently downloads a 138 MB model or falls back to a network API.
+ * Streaming Russian T-one recognizer. The published T-one model expects 8 kHz input.
+ * The microphone pipeline resamples the 16 kHz AudioRecord stream before passing it here.
  */
 class TOneBargeInRecognizer(
     modelFile: File,
     tokensFile: File,
 ) : AutoCloseable {
     private val recognizer: OnlineRecognizer
-    private val stream: com.k2fsa.sherpa.onnx.OnlineStream
+    private var stream: com.k2fsa.sherpa.onnx.OnlineStream
 
     init {
         require(modelFile.isFile && modelFile.length() > 0L) { "T-one model file is missing." }
@@ -38,7 +38,7 @@ class TOneBargeInRecognizer(
         stream = recognizer.createStream()
     }
 
-    /** Accepts normalized mono float PCM in [-1, 1] at 16 kHz. */
+    /** Accepts normalized mono float PCM in [-1, 1] at 8 kHz. */
     @Synchronized
     fun accept(samples: FloatArray): String {
         if (samples.isEmpty()) return recognizer.getResult(stream).text
@@ -54,6 +54,13 @@ class TOneBargeInRecognizer(
         return recognizer.getResult(stream).text
     }
 
+    /** Starts a clean utterance after a rejected TTS echo. */
+    @Synchronized
+    fun reset() {
+        stream.release()
+        stream = recognizer.createStream()
+    }
+
     @Synchronized
     override fun close() {
         stream.release()
@@ -61,6 +68,6 @@ class TOneBargeInRecognizer(
     }
 
     companion object {
-        const val INPUT_SAMPLE_RATE = 16_000
+        const val INPUT_SAMPLE_RATE = 8_000
     }
 }
