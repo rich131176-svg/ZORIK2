@@ -314,6 +314,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             send(phrase, fromVoice = true)
                         }
                     },
+                    onTiming = { line ->
+                        withContext(Dispatchers.Main.immediate) {
+                            _voiceUi.update { it.copy(bargeInStatus = line) }
+                        }
+                    },
                 )
             } catch (e: CancellationException) {
                 throw e
