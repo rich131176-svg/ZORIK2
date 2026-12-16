@@ -20,7 +20,7 @@ import java.io.File
 
 /**
  * Офлайн-озвучка голосами Piper через sherpa-onnx. Звук играет само приложение (AudioTrack),
- * поэтому речь можно мгновенно остановить, а позже подключить эхоподавление для перебивания.
+ * поэтому речь можно мгновенно остановить, а позднее подключить эхоподавление для перебивания.
  * Голос скачивается один раз (бесплатно), после этого работает без интернета.
  */
 class PiperTtsEngine(context: Context) : TtsEngine {
@@ -95,7 +95,10 @@ class PiperTtsEngine(context: Context) : TtsEngine {
             // ВАЖНО: библиотека вызывает обратный вызов из нативного кода по имени метода invoke([F)Integer.
             // Современный Kotlin/D8 превращает обычную лямбду в класс без такого метода, и приложение
             // вылетает с NoSuchMethodError. Поэтому здесь явный объект, а не лямбда.
-            val sink = AudioSink(t, { alive() }) { mark("звук пошёл в динамик") }
+            val sink = AudioSink(t, { alive() }) {
+                VoiceTimings.firstSoundNanos = System.nanoTime()
+                mark("звук пошёл в динамик")
+            }
             for (chunk in chunks) {
                 if (!alive()) break
                 engine.generateWithCallback(text = chunk, sid = 0, speed = speed, callback = sink)

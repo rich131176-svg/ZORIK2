@@ -27,12 +27,14 @@ class BargeInController(
      * Playback is stopped right after the Silero trigger (about 240 ms of speech).
      * The phrase ends after END_SILENCE_MS of silence (hard cap MAX_PHRASE_MS).
      * Recognition runs on a separate coroutine so the microphone read loop is never blocked.
+     * [onFinish] receives how long the final recognition took after the phrase ended, in ms.
      */
     suspend fun listen(
         ttsText: String,
         onSpeechDetected: suspend () -> Unit,
         onInterruption: suspend (String) -> Unit,
         onTiming: suspend (String) -> Unit = {},
+        onFinish: suspend (Long) -> Unit = {},
     ) {
         val models = modelStorage.installed()
             ?: throw IllegalStateException("Офлайн-модели перебивания не установлены.")
@@ -85,7 +87,7 @@ class BargeInController(
                                     val toTrigger = if (runStart > 0L) (detectedNanos - runStart) / 1_000_000 else -1L
                                     val toStop = (stoppedNanos - detectedNanos) / 1_000_000
                                     onTiming(
-                                        "Последнее перебивание: от начала речи до срабатывания " +
+                                        "От начала речи до срабатывания " +
                                             (if (toTrigger >= 0) "$toTrigger мс" else "? мс") +
                                             ", остановка озвучки $toStop мс.",
                                     )
@@ -96,9 +98,11 @@ class BargeInController(
                             val silenceMs = vad.trackSilence(frame.samples) * 1_000L / BargeInAudioCapture.SAMPLE_RATE
                             val elapsedMs = (System.nanoTime() - triggerNanos) / 1_000_000
                             if ((silenceMs >= END_SILENCE_MS && elapsedMs >= MIN_PHRASE_MS) || elapsedMs >= MAX_PHRASE_MS) {
+                                val endNanos = System.nanoTime()
                                 queue.close()
                                 asrJob.join()
                                 val phrase = recognizer.finish().trim()
+                                onFinish((System.nanoTime() - endNanos) / 1_000_000)
                                 if (phrase.isNotBlank() && !TtsEchoGuard.isLikelyEcho(phrase, ttsText)) {
                                     onInterruption(phrase)
                                 }
@@ -145,7 +149,8 @@ class BargeInController(
         private const val RMS_GATE_FRAMES = 5
         /** 15 quiet frames in a row (300 ms) restart speech detection. */
         private const val RESET_AFTER_QUIET_FRAMES = 15
-        private const val END_SILENCE_MS = 600L
+        /** Pause that ends the user's phrase. */
+        const val END_SILENCE_MS = 450L
         private const val MIN_PHRASE_MS = 400L
         private const val MAX_PHRASE_MS = 8_000L
     }
