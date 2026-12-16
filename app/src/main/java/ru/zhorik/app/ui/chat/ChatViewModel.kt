@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.zhorik.app.ai.AiProvider
@@ -43,6 +44,7 @@ import ru.zhorik.app.stt.SttEvent
 import ru.zhorik.app.tts.RoutingTtsEngine
 import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
+import ru.zhorik.app.tts.VoiceTimings
 import ru.zhorik.app.ui.settings.VoiceUiState
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
@@ -83,6 +85,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var audioProbeJob: Job? = null
     private var bargeInModelsJob: Job? = null
     private var bargeInJob: Job? = null
+    private var soundWatchJob: Job? = null
+
+    // Замер задержки после перебивания (только диагностика, на работу не влияет).
+    private var timingDetect: String? = null
+    private var timingFinishMs: Long = -1
+    private var timingReplyMs: Long = -1
+    private var timingSoundMs: Long = -1
+    private var timingPending: Boolean = false
+    private var timingSoundPending: Boolean = false
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -122,9 +133,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val clean = text.trim()
         if (clean.isEmpty() || _ui.value.sending) return
         stopSpeaking()
+        val timed = timingPending
+        timingPending = false
         _ui.update { it.copy(sending = true, error = null, canRetry = false) }
         viewModelScope.launch {
             var reply: String? = null
+            val replyStartNanos = System.nanoTime()
             try {
                 val now = System.currentTimeMillis()
                 val id = _conversationId.value ?: dao.insertConversation(
@@ -134,6 +148,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 reply = requestReply(id)
             } finally {
                 _ui.update { it.copy(sending = false) }
+            }
+            if (timed) {
+                timingReplyMs = (System.nanoTime() - replyStartNanos) / 1_000_000
+                if (reply != null) timingSoundPending = true
+                publishTiming()
             }
             if (reply != null && (fromVoice || voiceStore.load().speakAllReplies)) {
                 speak(reply, continueListening = fromVoice)
@@ -241,7 +260,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (prep.message != null) _ui.update { it.copy(error = prep.message, canRetry = false) }
                 currentTtsText = text
+                VoiceTimings.firstSoundNanos = 0L
+                val timedSound = timingSoundPending
+                timingSoundPending = false
                 startBargeInCaptureIfReady()
+                if (timedSound) watchFirstSound(System.nanoTime())
                 val problem = tts.speak(text, settings.speed, settings.voiceId)
                 if (bargeInTriggered) {
                     // TTS was stopped by VAD; let the independent capture finish ASR before cleanup.
@@ -270,6 +293,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun stopSpeaking() {
+        soundWatchJob?.cancel()
+        soundWatchJob = null
         bargeInJob?.cancel()
         bargeInJob = null
         bargeInTriggered = false
@@ -278,6 +303,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         speakJob = null
         tts.stop()
         _ui.update { it.copy(speaking = false) }
+    }
+
+    /** Ждёт, пока Piper отдаст первый звук в динамик, и дописывает это время в строку замера. */
+    private fun watchFirstSound(startNanos: Long) {
+        soundWatchJob?.cancel()
+        soundWatchJob = viewModelScope.launch {
+            val deadline = System.nanoTime() + SOUND_WATCH_TIMEOUT_NANOS
+            while (isActive && VoiceTimings.firstSoundNanos == 0L && System.nanoTime() < deadline) {
+                delay(20)
+            }
+            val firstSound = VoiceTimings.firstSoundNanos
+            if (firstSound != 0L) {
+                timingSoundMs = (firstSound - startNanos) / 1_000_000
+                publishTiming()
+            }
+        }
+    }
+
+    /** Собирает строку замера для настроек: срабатывание, потом этапы задержки ответа. */
+    private fun publishTiming() {
+        val lines = mutableListOf<String>()
+        timingDetect?.let { lines += it }
+        val stages = mutableListOf<String>()
+        if (timingFinishMs >= 0) stages += "распознавание после конца фразы $timingFinishMs мс"
+        if (timingReplyMs >= 0) stages += "ответ ИИ $timingReplyMs мс"
+        if (timingSoundMs >= 0) stages += "до первого звука озвучки $timingSoundMs мс"
+        if (stages.isNotEmpty()) {
+            lines += stages.joinToString("; ") + ". Плюс пауза конца фразы ${BargeInController.END_SILENCE_MS} мс."
+        }
+        if (lines.isNotEmpty()) _voiceUi.update { it.copy(bargeInStatus = lines.joinToString("\n")) }
     }
 
     /**
@@ -316,7 +371,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     onTiming = { line ->
                         withContext(Dispatchers.Main.immediate) {
-                            _voiceUi.update { it.copy(bargeInStatus = line) }
+                            timingDetect = line
+                            timingFinishMs = -1
+                            timingReplyMs = -1
+                            timingSoundMs = -1
+                            publishTiming()
+                        }
+                    },
+                    onFinish = { ms ->
+                        withContext(Dispatchers.Main.immediate) {
+                            timingFinishMs = ms
+                            timingPending = true
+                            publishTiming()
                         }
                     },
                 )
@@ -549,6 +615,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_NAME = "gigachat_auth_key"
         const val MAX_HISTORY_CHARS = 24_000
         const val RELISTEN_DELAY_MS = 400L
+        const val SOUND_WATCH_TIMEOUT_NANOS = 20_000_000_000L
         const val SYSTEM_PROMPT = "Ты — Жорик, личный голосовой помощник. Отвечай по-русски, по делу и без лишней воды. Если не знаешь ответа, честно скажи об этом."
     }
 }
