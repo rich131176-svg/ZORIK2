@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
                                 onSpeakAll = vm::setSpeakAll,
                                 onKeepListening = vm::setKeepListening,
                                 onTest = vm::testVoice,
+                                onDownloadBargeInModels = vm::downloadBargeInModels,
                             ),
                             onSaveKey = vm::saveKey,
                             onDeleteKey = vm::deleteKey,

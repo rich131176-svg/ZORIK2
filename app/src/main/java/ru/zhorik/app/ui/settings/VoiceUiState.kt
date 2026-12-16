@@ -10,6 +10,9 @@ data class VoiceUiState(
     val voices: List<TtsVoice> = emptyList(),
     val loading: Boolean = false,
     val message: String? = null,
+    val bargeInStatus: String = "Проверка эхоподавления ещё не выполнялась.",
+    val bargeInModelsStatus: String = "Офлайн-модели перебивания ещё не загружены.",
+    val bargeInModelsLoading: Boolean = false,
 )
 
 data class VoiceActions(
@@ -19,4 +22,5 @@ data class VoiceActions(
     val onSpeakAll: (Boolean) -> Unit,
     val onKeepListening: (Boolean) -> Unit,
     val onTest: () -> Unit,
+    val onDownloadBargeInModels: () -> Unit,
 )
