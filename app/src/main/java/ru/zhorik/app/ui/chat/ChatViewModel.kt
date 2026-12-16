@@ -1,9 +1,13 @@
 package ru.zhorik.app.ui.chat
 
 import android.app.Application
+import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,7 +19,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.zhorik.app.ai.AiProvider
 import ru.zhorik.app.ai.AiResult
 import ru.zhorik.app.ai.ChatMessage
@@ -30,11 +36,15 @@ import ru.zhorik.app.memory.ROLE_USER
 import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
+import ru.zhorik.app.stt.BargeInAudioProbe
+import ru.zhorik.app.stt.BargeInController
+import ru.zhorik.app.stt.BargeInModelStorage
 import ru.zhorik.app.stt.SpeechRecognizerEngine
 import ru.zhorik.app.stt.SttEvent
 import ru.zhorik.app.tts.RoutingTtsEngine
 import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
+import ru.zhorik.app.tts.VoiceTimings
 import ru.zhorik.app.ui.settings.VoiceUiState
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
@@ -64,10 +74,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
+    private val bargeInModelStorage = BargeInModelStorage(app)
+    private val bargeInController = BargeInController(app, bargeInModelStorage)
+    @Volatile private var currentTtsText: String = ""
+    @Volatile private var bargeInTriggered: Boolean = false
     private var voiceJob: Job? = null
     private var speakJob: Job? = null
     private var optionsJob: Job? = null
     private var downloadJob: Job? = null
+    private var audioProbeJob: Job? = null
+    private var bargeInModelsJob: Job? = null
+    private var bargeInJob: Job? = null
+    private var soundWatchJob: Job? = null
+
+    // Замер задержки после перебивания (только диагностика, на работу не влияет).
+    private var timingDetect: String? = null
+    private var timingFinishMs: Long = -1
+    private var timingReplyMs: Long = -1
+    private var timingSoundMs: Long = -1
+    private var timingPending: Boolean = false
+    private var timingSoundPending: Boolean = false
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -107,9 +133,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val clean = text.trim()
         if (clean.isEmpty() || _ui.value.sending) return
         stopSpeaking()
+        val timed = timingPending
+        timingPending = false
         _ui.update { it.copy(sending = true, error = null, canRetry = false) }
         viewModelScope.launch {
             var reply: String? = null
+            val replyStartNanos = System.nanoTime()
             try {
                 val now = System.currentTimeMillis()
                 val id = _conversationId.value ?: dao.insertConversation(
@@ -119,6 +148,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 reply = requestReply(id)
             } finally {
                 _ui.update { it.copy(sending = false) }
+            }
+            if (timed) {
+                timingReplyMs = (System.nanoTime() - replyStartNanos) / 1_000_000
+                if (reply != null) timingSoundPending = true
+                publishTiming()
             }
             if (reply != null && (fromVoice || voiceStore.load().speakAllReplies)) {
                 speak(reply, continueListening = fromVoice)
@@ -225,7 +259,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (prep.message != null) _ui.update { it.copy(error = prep.message, canRetry = false) }
+                currentTtsText = text
+                VoiceTimings.firstSoundNanos = 0L
+                val timedSound = timingSoundPending
+                timingSoundPending = false
+                startBargeInCaptureIfReady()
+                if (timedSound) watchFirstSound(System.nanoTime())
                 val problem = tts.speak(text, settings.speed, settings.voiceId)
+                if (bargeInTriggered) {
+                    // TTS was stopped by VAD; let the independent capture finish ASR before cleanup.
+                    bargeInJob?.join()
+                    return@launch
+                }
                 if (problem != null) {
                     _ui.update { it.copy(error = problem, canRetry = false) }
                     _voiceUi.update { it.copy(message = problem) }
@@ -236,6 +281,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     startListening()
                 }
             } finally {
+                bargeInJob?.cancel()
+                bargeInJob = null
+                currentTtsText = ""
+                bargeInTriggered = false
                 if (speakJob === coroutineContext[Job]) _ui.update { it.copy(speaking = false) }
             }
         }
@@ -244,10 +293,114 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun stopSpeaking() {
+        soundWatchJob?.cancel()
+        soundWatchJob = null
+        bargeInJob?.cancel()
+        bargeInJob = null
+        bargeInTriggered = false
+        currentTtsText = ""
         speakJob?.cancel()
         speakJob = null
         tts.stop()
         _ui.update { it.copy(speaking = false) }
+    }
+
+    /** Ждёт, пока Piper отдаст первый звук в динамик, и дописывает это время в строку замера. */
+    private fun watchFirstSound(startNanos: Long) {
+        soundWatchJob?.cancel()
+        soundWatchJob = viewModelScope.launch {
+            val deadline = System.nanoTime() + SOUND_WATCH_TIMEOUT_NANOS
+            while (isActive && VoiceTimings.firstSoundNanos == 0L && System.nanoTime() < deadline) {
+                delay(20)
+            }
+            val firstSound = VoiceTimings.firstSoundNanos
+            if (firstSound != 0L) {
+                timingSoundMs = (firstSound - startNanos) / 1_000_000
+                publishTiming()
+            }
+        }
+    }
+
+    /** Текст замера: срабатывание, потом этапы задержки ответа. null, если замеров ещё не было. */
+    private fun timingText(): String? {
+        val lines = mutableListOf<String>()
+        timingDetect?.let { lines += it }
+        val stages = mutableListOf<String>()
+        if (timingFinishMs >= 0) stages += "распознавание после конца фразы $timingFinishMs мс"
+        if (timingReplyMs >= 0) stages += "ответ ИИ $timingReplyMs мс"
+        if (timingSoundMs >= 0) stages += "до первого звука озвучки $timingSoundMs мс"
+        if (stages.isNotEmpty()) {
+            lines += stages.joinToString("; ") + ". Плюс пауза конца фразы ${BargeInController.END_SILENCE_MS} мс."
+        }
+        return if (lines.isEmpty()) null else lines.joinToString("\n")
+    }
+
+    private fun publishTiming() {
+        val text = timingText() ?: return
+        _voiceUi.update { it.copy(bargeInStatus = text) }
+    }
+
+    /**
+     * Opens the live microphone only while TTS is playing and only when the user has
+     * explicitly installed both offline models and granted microphone permission.
+     * Failure is fail-closed: TTS continues normally, without pretending barge-in is active.
+     */
+    private fun startBargeInCaptureIfReady() {
+        bargeInJob?.cancel()
+        bargeInJob = null
+        bargeInTriggered = false
+        if (bargeInModelStorage.installed() == null) {
+            _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание выключено: сначала загрузите офлайн-модели в настройках.") }
+            return
+        }
+        if (ContextCompat.checkSelfPermission(getApplication(), android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            _voiceUi.update { it.copy(bargeInStatus = "Автоперебивание выключено: нет разрешения на микрофон.") }
+            return
+        }
+        _voiceUi.update { it.copy(bargeInStatus = "Запускаю микрофон и проверяю AEC на рабочей аудиосессии…") }
+        bargeInJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                bargeInController.listen(
+                    ttsText = currentTtsText,
+                    onSpeechDetected = {
+                        withContext(Dispatchers.Main.immediate) {
+                            // Stop playback immediately, then keep the mic open briefly to finish ASR.
+                            bargeInTriggered = true
+                            tts.stop()
+                        }
+                    },
+                    onInterruption = { phrase ->
+                        withContext(Dispatchers.Main.immediate) {
+                            send(phrase, fromVoice = true)
+                        }
+                    },
+                    onTiming = { line ->
+                        withContext(Dispatchers.Main.immediate) {
+                            timingDetect = line
+                            timingFinishMs = -1
+                            timingReplyMs = -1
+                            timingSoundMs = -1
+                            publishTiming()
+                        }
+                    },
+                    onFinish = { ms ->
+                        withContext(Dispatchers.Main.immediate) {
+                            timingFinishMs = ms
+                            timingPending = true
+                            publishTiming()
+                        }
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    _voiceUi.update {
+                        it.copy(bargeInStatus = "Автоперебивание выключено: ${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
     }
 
     /** Готовит выбранный движок; если он не запустился, пробует системный по умолчанию. */
@@ -264,6 +417,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Настройки голоса ----------
 
     fun loadVoiceOptions() {
+        checkBargeInAudio()
+        _voiceUi.update {
+            it.copy(
+                bargeInModelsStatus = if (bargeInModelStorage.installed() != null) {
+                    "Офлайн-модели T-one и Silero установлены."
+                } else {
+                    "Офлайн-модели перебивания ещё не загружены."
+                },
+            )
+        }
         optionsJob?.cancel()
         _voiceUi.update { it.copy(loading = true, message = null, engines = tts.installedEngines()) }
         optionsJob = viewModelScope.launch {
@@ -275,6 +438,50 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     message = prep.message ?: tts.crashReport(),
                 )
             }
+        }
+    }
+
+    /**
+     * Проверяет доступность AEC/NS на отдельной AudioRecord-сессии.
+     * Результат проверки идёт первой строкой, последний замер перебивания (если был) остаётся под ним.
+     */
+    private fun checkBargeInAudio() {
+        audioProbeJob?.cancel()
+        _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        audioProbeJob = viewModelScope.launch {
+            val result = BargeInAudioProbe.inspect()
+            val timing = timingText()
+            _voiceUi.update {
+                it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+            }
+        }
+    }
+
+    /** Загружает офлайн-модели только по явному нажатию в настройках. */
+    fun downloadBargeInModels() {
+        if (bargeInModelsJob?.isActive == true) return
+        if (bargeInModelStorage.installed() != null) {
+            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели уже установлены. Автоматическое перебивание пока не подключено.") }
+            return
+        }
+        bargeInModelsJob = viewModelScope.launch {
+            _voiceUi.update { it.copy(bargeInModelsLoading = true, bargeInModelsStatus = "Готовлю загрузку T-one и Silero. Нужно около 150 МБ и стабильный интернет.") }
+            val result = withContext(Dispatchers.IO) {
+                val ownerJob = coroutineContext[Job]
+                bargeInModelStorage.ensureInstalled(
+                    isActive = { ownerJob?.isActive == true },
+                    onProgress = { progress ->
+                        val doneMb = progress.downloadedBytes / 1_000_000
+                        val totalMb = if (progress.totalBytes > 0) " из " + (progress.totalBytes / 1_000_000) + " МБ" else " МБ"
+                        _voiceUi.update { it.copy(bargeInModelsStatus = "Скачиваю " + progress.fileName + ": " + doneMb + totalMb + "…") }
+                    },
+                )
+            }
+            val message = when (result) {
+                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Само перебивание пока не включено."
+                is BargeInModelStorage.Result.Failure -> result.message
+            }
+            _voiceUi.update { it.copy(bargeInModelsLoading = false, bargeInModelsStatus = message) }
         }
     }
 
@@ -419,6 +626,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_NAME = "gigachat_auth_key"
         const val MAX_HISTORY_CHARS = 24_000
         const val RELISTEN_DELAY_MS = 400L
+        const val SOUND_WATCH_TIMEOUT_NANOS = 20_000_000_000L
         const val SYSTEM_PROMPT = "Ты — Жорик, личный голосовой помощник. Отвечай по-русски, по делу и без лишней воды. Если не знаешь ответа, честно скажи об этом."
     }
 }

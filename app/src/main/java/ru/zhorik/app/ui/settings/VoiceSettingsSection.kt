@@ -36,6 +36,23 @@ fun VoiceSettingsSection(state: VoiceUiState, speaking: Boolean, actions: VoiceA
             style = MaterialTheme.typography.bodyMedium,
         )
 
+        Text("Перебивание речи", style = MaterialTheme.typography.titleSmall)
+        Text(state.bargeInStatus, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "Когда Жорик говорит, приложение может слушать микрофон и останавливать озвучку по вашей фразе. " +
+                "Для этого нужны офлайн-модели примерно на 150 МБ и разрешение на микрофон. " +
+                "Модели загружаются только после нажатия кнопки ниже.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(
+            onClick = actions.onDownloadBargeInModels,
+            enabled = !state.bargeInModelsLoading,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (state.bargeInModelsLoading) "Загружаю модели…" else "Загрузить модели перебивания")
+        }
+        Text(state.bargeInModelsStatus, style = MaterialTheme.typography.bodySmall)
+
         Text("Движок", style = MaterialTheme.typography.titleSmall)
         ChoiceRow("Системный по умолчанию", s.enginePackage == null) { actions.onEngine(null) }
         state.engines.forEach { e ->
@@ -62,10 +79,7 @@ fun VoiceSettingsSection(state: VoiceUiState, speaking: Boolean, actions: VoiceA
             style = MaterialTheme.typography.bodySmall,
         )
 
-        Text(
-            "Скорость речи: ${"%.1f".format(speedLocal)}×",
-            style = MaterialTheme.typography.titleSmall,
-        )
+        Text("Скорость речи: ${"%.1f".format(speedLocal)}×", style = MaterialTheme.typography.titleSmall)
         Slider(
             value = speedLocal,
             onValueChange = { speedLocal = it },

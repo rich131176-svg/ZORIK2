@@ -78,7 +78,7 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     // Офлайн-озвучка Piper: ветка 1.x, где фонемайзер espeak-ng встроен (в 2.x его убрали).
-    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5")
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.8")
     // Распаковка архивов голосов (.tar.bz2) при первой загрузке.
     implementation("org.apache.commons:commons-compress:1.27.1")
 
