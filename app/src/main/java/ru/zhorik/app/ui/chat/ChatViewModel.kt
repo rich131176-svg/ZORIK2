@@ -447,12 +447,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun checkBargeInAudio() {
         audioProbeJob?.cancel()
-        _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        if (!_ui.value.speaking) {
+            _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        }
         audioProbeJob = viewModelScope.launch {
             val result = BargeInAudioProbe.inspect()
             val timing = timingText()
-            _voiceUi.update {
-                it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+            // The probe uses a separate VOICE_RECOGNITION session. Its result must never
+            // overwrite the live VOICE_COMMUNICATION capture status while TTS is speaking.
+            if (!_ui.value.speaking && bargeInJob?.isActive != true) {
+                _voiceUi.update {
+                    it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+                }
             }
         }
     }
@@ -461,7 +467,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadBargeInModels() {
         if (bargeInModelsJob?.isActive == true) return
         if (bargeInModelStorage.installed() != null) {
-            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели уже установлены. Автоматическое перебивание пока не подключено.") }
+            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели T-one и Silero уже установлены. Запуск перебивания выполняется автоматически во время озвучки.") }
             return
         }
         bargeInModelsJob = viewModelScope.launch {
@@ -478,7 +484,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             val message = when (result) {
-                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Само перебивание пока не включено."
+                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Перебивание запускается автоматически во время озвучки, если разрешён доступ к микрофону."
                 is BargeInModelStorage.Result.Failure -> result.message
             }
             _voiceUi.update { it.copy(bargeInModelsLoading = false, bargeInModelsStatus = message) }
