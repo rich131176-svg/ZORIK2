@@ -321,8 +321,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Собирает строку замера для настроек: срабатывание, потом этапы задержки ответа. */
-    private fun publishTiming() {
+    /** Текст замера: срабатывание, потом этапы задержки ответа. null, если замеров ещё не было. */
+    private fun timingText(): String? {
         val lines = mutableListOf<String>()
         timingDetect?.let { lines += it }
         val stages = mutableListOf<String>()
@@ -332,7 +332,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (stages.isNotEmpty()) {
             lines += stages.joinToString("; ") + ". Плюс пауза конца фразы ${BargeInController.END_SILENCE_MS} мс."
         }
-        if (lines.isNotEmpty()) _voiceUi.update { it.copy(bargeInStatus = lines.joinToString("\n")) }
+        return if (lines.isEmpty()) null else lines.joinToString("\n")
+    }
+
+    private fun publishTiming() {
+        val text = timingText() ?: return
+        _voiceUi.update { it.copy(bargeInStatus = text) }
     }
 
     /**
@@ -436,13 +441,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Проверяет доступность AEC/NS на отдельной AudioRecord-сессии. */
+    /**
+     * Проверяет доступность AEC/NS на отдельной AudioRecord-сессии.
+     * Результат проверки идёт первой строкой, последний замер перебивания (если был) остаётся под ним.
+     */
     private fun checkBargeInAudio() {
         audioProbeJob?.cancel()
         _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
         audioProbeJob = viewModelScope.launch {
             val result = BargeInAudioProbe.inspect()
-            _voiceUi.update { it.copy(bargeInStatus = result.message) }
+            val timing = timingText()
+            _voiceUi.update {
+                it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+            }
         }
     }
 
