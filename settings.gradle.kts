@@ -11,6 +11,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Только для библиотеки синтеза речи sherpa-onnx (её Android-сборку публикует JitPack).
+        maven {
+            url = uri("https://jitpack.io")
+            content { includeGroup("com.github.k2-fsa.sherpa-onnx") }
+        }
     }
 }
 

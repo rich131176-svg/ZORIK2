@@ -20,6 +20,11 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION_NAME") ?: "0.2.0-dev"
+
+        // Нативная библиотека озвучки тяжёлая; целевой телефон (OnePlus 10R) — arm64.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -71,4 +76,11 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
+
+    // Офлайн-озвучка Piper: ветка 1.x, где фонемайзер espeak-ng встроен (в 2.x его убрали).
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5")
+    // Распаковка архивов голосов (.tar.bz2) при первой загрузке.
+    implementation("org.apache.commons:commons-compress:1.27.1")
+
+    testImplementation("junit:junit:4.13.2")
 }

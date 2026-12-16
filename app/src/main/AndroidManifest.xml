@@ -5,9 +5,13 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Без этого Android 11+ не покажет приложению службу распознавания речи -->
+    <!-- и список установленных голосовых движков (синтез речи) -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
 

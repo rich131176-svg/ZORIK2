@@ -37,6 +37,7 @@ fun ChatScreen(
     messages: List<MessageEntity>,
     sending: Boolean,
     listening: Boolean,
+    speaking: Boolean,
     partialText: String,
     error: String?,
     canRetry: Boolean,
@@ -126,6 +127,20 @@ fun ChatScreen(
             }
         }
 
+        if (speaking) {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    "Жорик говорит… Нажмите «Стоп», чтобы остановить.",
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.Bottom,
@@ -140,8 +155,8 @@ fun ChatScreen(
             )
             Button(
                 onClick = onMicClick,
-                enabled = listening || !sending,
-            ) { Text(if (listening) "Стоп" else "Голос") }
+                enabled = listening || speaking || !sending,
+            ) { Text(if (listening || speaking) "Стоп" else "Голос") }
             Button(
                 onClick = {
                     onSend(input)
