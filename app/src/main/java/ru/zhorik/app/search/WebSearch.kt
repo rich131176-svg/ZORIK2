@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URL
+import java.net.URLEncoder
 import javax.net.ssl.HttpsURLConnection
 
 data class SearchHit(val title: String, val url: String, val published: String, val text: String)
@@ -173,6 +174,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             }
         } catch (e: IOException) {
             val detail = e.message
+                ?.replace(key, "[секрет скрыт]")
                 ?.replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
                 ?.replace(Regex("[\\r\\n\\t]+"), " ")
                 ?.trim()
@@ -205,7 +207,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5")
             connection.setRequestProperty("X-Client-Source", "zhorik-android")
-            connection.setRequestProperty("Authorization", "Bearer $key")
+            // Tavily documents tavilyApiKey query-parameter authentication as an alternative.
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             if (code !in 200..299) {
@@ -285,7 +287,9 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         payload: JSONObject,
         sessionId: String?,
     ): Pair<String, String?> {
-        val connection = URL(MCP_URL).openConnection() as HttpsURLConnection
+        val encodedKey = URLEncoder.encode(key, Charsets.UTF_8.name())
+        val endpoint = URL(MCP_URL + "?tavilyApiKey=" + encodedKey)
+        val connection = endpoint.openConnection() as HttpsURLConnection
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = CONNECT_TIMEOUT_MS
