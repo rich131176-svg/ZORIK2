@@ -42,6 +42,14 @@ object PhoneCommandParser {
         return if (name.split(' ').size <= 3) PhoneCommand.OpenApp(name) else null
     }
 
+    enum class CallConfirmation { YES, NO, UNKNOWN }
+
+    fun parseCallConfirmation(text: String): CallConfirmation = when (normalize(text)) {
+        "да", "ага", "подтверждаю", "звони", "да звони", "можно" -> CallConfirmation.YES
+        "нет", "не надо", "отмена", "не звони", "не нужно" -> CallConfirmation.NO
+        else -> CallConfirmation.UNKNOWN
+    }
+
     fun normalize(text: String): String = text.lowercase()
         .replace('ё', 'е')
         .replace(Regex("[^a-zа-я0-9]+"), " ")
