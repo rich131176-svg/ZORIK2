@@ -1,5 +1,6 @@
 package ru.zhorik.app.search
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -19,17 +20,13 @@ interface WebSearch {
     fun search(query: String): SearchResult
 }
 
-/**
- * Извлекает человекочитаемую причину из форматов ошибок Tavily.
- * Например: {"detail":{"error":"Invalid API key"}}.
- */
 internal fun isCloudFrontErrorPage(rawBody: String): Boolean =
     rawBody.contains("The request could not be satisfied", ignoreCase = true) &&
         (rawBody.contains("cloudfront", ignoreCase = true) ||
             rawBody.contains("403 ERROR", ignoreCase = true))
 
 internal fun extractCloudFrontRequestId(rawBody: String): String? =
-    Regex("""(?i)Request ID:\s*([A-Za-z0-9_+/=-]+)""")
+    Regex("""(?i)Request ID:\\s*([A-Za-z0-9_+/=-]+)""")
         .find(rawBody)?.groupValues?.getOrNull(1)
 
 internal fun extractTavilyErrorReason(rawBody: String): String {
@@ -40,13 +37,12 @@ internal fun extractTavilyErrorReason(rawBody: String): String {
         val nestedDetail = detail as? JSONObject
         val error = root.opt("error")
         val nestedError = error as? JSONObject
-
         sequenceOf(
-            (detail as? String),
+            detail as? String,
             nestedDetail?.optString("error"),
             nestedDetail?.optString("message"),
             nestedDetail?.optString("detail"),
-            (error as? String),
+            error as? String,
             nestedError?.optString("message"),
             nestedError?.optString("detail"),
             nestedError?.optString("code"),
@@ -58,19 +54,84 @@ internal fun extractTavilyErrorReason(rawBody: String): String {
     }
 }
 
-/**
- * Tavily Search. Обычный (basic) поиск стоит один кредит. Ключ нигде не логируется.
- */
+/** Извлекает JSON-RPC ответ как из обычного JSON, так и из Streamable HTTP SSE. */
+internal fun parseMcpJsonRpcResponse(rawBody: String): JSONObject? {
+    val trimmed = rawBody.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("{")) {
+        return try { JSONObject(trimmed) } catch (_: JSONException) { null }
+    }
+    val dataLines = trimmed.lineSequence()
+        .filter { it.startsWith("data:") }
+        .map { it.removePrefix("data:").trim() }
+    return dataLines.mapNotNull { line ->
+        try { JSONObject(line) } catch (_: JSONException) { null }
+    }.firstOrNull { it.has("result") || it.has("error") }
+}
+
+/** Преобразует результат инструмента tavily-search в общий формат чата. */
+internal fun parseMcpSearchHits(response: JSONObject): List<SearchHit> {
+    val rpcResult = response.optJSONObject("result") ?: return emptyList()
+    if (rpcResult.optBoolean("isError")) return emptyList()
+
+    val structured = rpcResult.optJSONObject("structuredContent")
+    val candidates = mutableListOf<JSONObject>()
+    if (structured != null) {
+        candidates += structured
+    } else {
+        val content = rpcResult.optJSONArray("content") ?: JSONArray()
+        for (i in 0 until content.length()) {
+            val text = content.optJSONObject(i)?.optString("text").orEmpty()
+            if (text.isBlank()) continue
+            try {
+                candidates += JSONObject(text)
+            } catch (_: JSONException) {
+                // Some MCP servers wrap the JSON in a short textual preamble.
+                val start = text.indexOf('{')
+                val end = text.lastIndexOf('}')
+                if (start >= 0 && end > start) {
+                    try { candidates += JSONObject(text.substring(start, end + 1)) }
+                    catch (_: JSONException) { }
+                }
+            }
+        }
+    }
+
+    val root = candidates.firstOrNull() ?: return emptyList()
+    val results = root.optJSONArray("results") ?: return emptyList()
+    return (0 until results.length()).mapNotNull { index ->
+        val item = results.optJSONObject(index) ?: return@mapNotNull null
+        val url = item.optString("url")
+        if (url.isBlank()) return@mapNotNull null
+        SearchHit(
+            title = item.optString("title"),
+            url = url,
+            published = item.optString("published_date"),
+            text = item.optString("raw_content").ifBlank { item.optString("content") }.take(MAX_PAGE_CHARS),
+        )
+    }
+}
+
 class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
 
     override fun search(query: String): SearchResult {
         val key = keyProvider()?.trim().orEmpty()
         if (key.isEmpty()) return SearchResult.Failure("ключ поиска Tavily не задан")
         return try {
-            request(key, query)
-        } catch (e: IOException) {
+            val direct = request(key, query)
+            if (direct is SearchResult.Failure && direct.message.contains("CloudFront", ignoreCase = true)) {
+                val remote = searchViaMcp(key, query)
+                if (remote is SearchResult.Success) remote
+                else SearchResult.Failure(
+                    "Прямой API Tavily заблокирован CloudFront; резервный MCP-маршрут тоже не ответил: " +
+                        (remote as? SearchResult.Failure)?.message.orEmpty()
+                )
+            } else {
+                direct
+            }
+        } catch (_: IOException) {
             SearchResult.Failure("нет связи с сервисом поиска")
-        } catch (e: JSONException) {
+        } catch (_: JSONException) {
             SearchResult.Failure("сервис поиска прислал непонятный ответ")
         }
     }
@@ -86,85 +147,164 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         val connection = URL(URL_SEARCH).openConnection() as HttpsURLConnection
         try {
             connection.requestMethod = "POST"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5")
-            // Tavily SDKs identify their client with this header; send a stable app identifier.
             connection.setRequestProperty("X-Client-Source", "zhorik-android")
             connection.setRequestProperty("Authorization", "Bearer $key")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             if (code !in 200..299) {
-                val errorBody = readErrorBody(connection)
+                val errorBody = readBody(connection, error = true)
+                val cloudFront = isCloudFrontErrorPage(errorBody) ||
+                    connection.getHeaderField("x-cache")?.contains("cloudfront", true) == true
                 return SearchResult.Failure(
                     errorText(
-                        code = code,
-                        rawBody = errorBody,
-                        key = key,
-                        cloudFrontRequestId = connection.getHeaderField("x-amz-cf-id")
-                            ?: extractCloudFrontRequestId(errorBody),
-                        xCache = connection.getHeaderField("x-cache"),
-                        server = connection.getHeaderField("server"),
-                    ),
+                        code, errorBody, key,
+                        connection.getHeaderField("x-amz-cf-id") ?: extractCloudFrontRequestId(errorBody),
+                        connection.getHeaderField("x-cache"),
+                        connection.getHeaderField("server"),
+                        cloudFront,
+                    )
                 )
             }
-            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val results = JSONObject(text).getJSONArray("results")
-            val hits = (0 until results.length()).map { index ->
-                val item = results.getJSONObject(index)
-                val page = item.stringOrEmpty("raw_content").ifBlank { item.stringOrEmpty("content") }
-                SearchHit(
-                    title = item.stringOrEmpty("title"),
-                    url = item.getString("url"),
-                    published = item.stringOrEmpty("published_date"),
-                    text = page.take(MAX_PAGE_CHARS),
-                )
-            }
-            return if (hits.isEmpty()) SearchResult.Failure("поиск ничего не нашёл") else SearchResult.Success(hits)
+            return parseSearchResponse(readBody(connection, error = false))
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun readErrorBody(connection: HttpsURLConnection): String {
-        return try {
-            val stream = connection.errorStream ?: return ""
-            stream.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(512)
-                var remaining = MAX_ERROR_BODY_BYTES
-                while (remaining > 0) {
-                    val count = input.read(buffer, 0, minOf(buffer.size, remaining))
-                    if (count < 0) break
-                    output.write(buffer, 0, count)
-                    remaining -= count
-                }
-                output.toString(Charsets.UTF_8.name())
-            }
-        } catch (_: Exception) {
-            ""
+    /** Официальный удалённый Tavily MCP. Он выполняет поиск на стороне Tavily, а не с IP телефона. */
+    private fun searchViaMcp(key: String, query: String): SearchResult {
+        var sessionId: String? = null
+        val initialize = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", 1)
+            .put("method", "initialize")
+            .put("params", JSONObject()
+                .put("protocolVersion", MCP_PROTOCOL_VERSION)
+                .put("capabilities", JSONObject())
+                .put("clientInfo", JSONObject().put("name", "zhorik-android").put("version", "0.5.5")))
+        val initialized = postMcp(key, initialize, null)
+        sessionId = initialized.second
+        val initResponse = parseMcpJsonRpcResponse(initialized.first)
+        val initError = initResponse?.optJSONObject("error")
+        if (initError != null) {
+            return SearchResult.Failure("MCP initialize: " + initError.optString("message", "ошибка протокола"))
+        }
+
+        val notification = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("method", "notifications/initialized")
+        postMcp(key, notification, sessionId)
+
+        val call = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", 2)
+            .put("method", "tools/call")
+            .put("params", JSONObject()
+                .put("name", "tavily-search")
+                .put("arguments", JSONObject()
+                    .put("query", query)
+                    .put("search_depth", "basic")
+                    .put("max_results", MAX_RESULTS)
+                    .put("include_raw_content", true)
+                    .put("include_answer", false)))
+        val toolResponse = postMcp(key, call, sessionId)
+        val rpc = parseMcpJsonRpcResponse(toolResponse.first)
+            ?: return SearchResult.Failure("MCP вернул пустой или непонятный ответ")
+        rpc.optJSONObject("error")?.let {
+            return SearchResult.Failure("MCP: " + it.optString("message", "ошибка вызова поиска"))
+        }
+        val hits = parseMcpSearchHits(rpc)
+        return if (hits.isEmpty()) {
+            val content = rpc.optJSONObject("result")?.optJSONArray("content")
+            val errorText = content?.optJSONObject(0)?.optString("text").orEmpty()
+            SearchResult.Failure(errorText.take(180).ifBlank { "MCP не вернул результаты поиска" })
+        } else {
+            SearchResult.Success(hits)
         }
     }
 
-    private fun JSONObject.stringOrEmpty(name: String) = if (isNull(name)) "" else optString(name)
+    private fun postMcp(
+        key: String,
+        payload: JSONObject,
+        sessionId: String?,
+    ): Pair<String, String?> {
+        val connection = URL(MCP_URL).openConnection() as HttpsURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json, text/event-stream")
+            connection.setRequestProperty("Authorization", "Bearer $key")
+            connection.setRequestProperty("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+            connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5.5")
+            sessionId?.let { connection.setRequestProperty("MCP-Session-Id", it) }
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val response = readBody(connection, error = code !in 200..299)
+            if (code !in 200..299) {
+                throw IOException("Tavily MCP HTTP $code: " + response.take(160))
+            }
+            return response to connection.getHeaderField("MCP-Session-Id")
+                .let { newId -> newId ?: sessionId }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun parseSearchResponse(raw: String): SearchResult {
+        val results = JSONObject(raw).optJSONArray("results") ?: JSONArray()
+        val hits = (0 until results.length()).mapNotNull { index ->
+            val item = results.optJSONObject(index) ?: return@mapNotNull null
+            val url = item.optString("url")
+            if (url.isBlank()) return@mapNotNull null
+            SearchHit(
+                title = item.optString("title"),
+                url = url,
+                published = item.optString("published_date"),
+                text = item.optString("raw_content").ifBlank { item.optString("content") }.take(MAX_PAGE_CHARS),
+            )
+        }
+        return if (hits.isEmpty()) SearchResult.Failure("поиск ничего не нашёл") else SearchResult.Success(hits)
+    }
+
+    private fun readBody(connection: HttpsURLConnection, error: Boolean): String {
+        val stream = if (error) connection.errorStream else connection.inputStream
+        if (stream == null) return ""
+        return stream.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(1024)
+            var remaining = MAX_RESPONSE_BYTES
+            while (remaining > 0) {
+                val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (count < 0) break
+                output.write(buffer, 0, count)
+                remaining -= count
+            }
+            output.toString(Charsets.UTF_8.name())
+        }
+    }
 
     private fun errorText(
         code: Int,
         rawBody: String,
         key: String,
-        cloudFrontRequestId: String?,
+        requestId: String?,
         xCache: String?,
         server: String?,
+        cloudFront: Boolean,
     ): String {
-        val isCloudFront = isCloudFrontErrorPage(rawBody) ||
-            xCache?.contains("cloudfront", ignoreCase = true) == true
-        val safeReason = if (isCloudFront) {
+        val reason = if (cloudFront) {
             buildString {
                 append("запрос заблокирован на уровне CloudFront")
-                cloudFrontRequestId?.takeIf { it.isNotBlank() }?.let { append("; Request ID: ").append(it) }
+                requestId?.takeIf { it.isNotBlank() }?.let { append("; Request ID: ").append(it) }
                 xCache?.takeIf { it.isNotBlank() }?.let { append("; X-Cache: ").append(it) }
                 server?.takeIf { it.isNotBlank() }?.let { append("; Server: ").append(it) }
             }
@@ -182,14 +322,18 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             432, 433 -> "закончился лимит Tavily"
             else -> "ошибка сервиса поиска"
         }
-        return "$label (HTTP $code)" + if (safeReason.isBlank()) "" else ": $safeReason"
+        return "$label (HTTP $code)" + if (reason.isBlank()) "" else ": $reason"
     }
 
     private companion object {
         const val URL_SEARCH = "https://api.tavily.com/search"
+        const val MCP_URL = "https://mcp.tavily.com/mcp/"
+        const val MCP_PROTOCOL_VERSION = "2025-03-26"
         const val MAX_RESULTS = 4
         const val MAX_PAGE_CHARS = 2_500
         const val MAX_ERROR_CHARS = 300
-        const val MAX_ERROR_BODY_BYTES = 4_096
+        const val MAX_RESPONSE_BYTES = 1_048_576
+        const val CONNECT_TIMEOUT_MS = 15_000
+        const val READ_TIMEOUT_MS = 45_000
     }
 }
