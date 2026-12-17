@@ -15,6 +15,7 @@ sealed interface SearchResult {
 
 interface WebSearch {
     /** Блокирующий запрос: вызывать только вне главного потока. */
+    // Tavily HTTP compatibility headers are kept aligned with the official Python SDK.
     fun search(query: String): SearchResult
 }
 
