@@ -53,7 +53,15 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Authorization", "Bearer $key")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
-            if (code !in 200..299) return SearchResult.Failure(errorText(code))
+            if (code !in 200..299) {
+                // Tavily объясняет причину отказа в errorStream. Не отбрасываем её:
+                // иначе пользователь видит только бесполезный номер HTTP-ошибки.
+                val errorBody = connection.errorStream
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    .orEmpty()
+                return SearchResult.Failure(errorText(code, errorBody))
+            }
             val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val results = JSONObject(text).getJSONArray("results")
             val hits = (0 until results.length()).map { index ->
@@ -74,16 +82,57 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
 
     private fun JSONObject.stringOrEmpty(name: String) = if (isNull(name)) "" else optString(name)
 
-    private fun errorText(code: Int) = when (code) {
-        401 -> "ключ Tavily не принят"
-        429 -> "слишком много запросов к поиску"
-        432, 433 -> "закончился лимит Tavily"
-        else -> "ошибка сервиса поиска, код $code"
+    /** Извлекает только текстовые поля ошибки, не показывая пользователю сырой ответ сервера. */
+    private fun errorText(code: Int, body: String): String {
+        val detail = safeErrorDetail(body)
+        return when (code) {
+            400 -> withDetail("Tavily отклонил параметры запроса (400)", detail)
+            401 -> withDetail("Tavily не принял API-ключ (401). Проверьте ключ в настройках поиска", detail)
+            403 -> withDetail("Tavily запретил доступ (403). Возможны ограничения аккаунта или ключа", detail)
+            404 -> withDetail("Адрес сервиса поиска не найден (404)", detail)
+            429 -> withDetail("Слишком много запросов к Tavily (429)", detail)
+            432, 433 -> withDetail("Закончился лимит Tavily", detail)
+            in 500..599 -> withDetail("Сервис Tavily временно недоступен (код $code)", detail)
+            else -> withDetail("Ошибка сервиса поиска, код $code", detail)
+        }
+    }
+
+    private fun withDetail(summary: String, detail: String): String =
+        if (detail.isBlank()) summary else "$summary: $detail"
+
+    /**
+     * Ответ может иметь вид {"detail":{"error":"..."}} или {"message":"..."}.
+     * Берём только известные диагностические поля, ограничиваем длину и маскируем
+     * возможные секреты. Сам запрос и заголовки авторизации сюда не передаются.
+     */
+    private fun safeErrorDetail(body: String): String {
+        if (body.isBlank()) return ""
+        val extracted = try {
+            val json = JSONObject(body)
+            val detail = json.opt("detail")
+            when (detail) {
+                is JSONObject -> listOf("error", "message", "description", "code")
+                    .firstNotNullOfOrNull { key -> detail.optString(key).takeIf { it.isNotBlank() } }
+                is String -> detail
+                else -> listOf("error", "message", "description", "code")
+                    .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+            }.orEmpty()
+        } catch (_: JSONException) {
+            // Не выводим HTML-страницы прокси/CDN и произвольный сырой ответ.
+            ""
+        }
+        return extracted
+            .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [скрыто]")
+            .replace(Regex("(?i)(api[_ -]?key|token|authorization)(\\s*[:=]\\s*)[^,;\\s]+"), "$1$2[скрыто]")
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .trim()
+            .take(MAX_ERROR_CHARS)
     }
 
     private companion object {
         const val URL_SEARCH = "https://api.tavily.com/search"
         const val MAX_RESULTS = 4
         const val MAX_PAGE_CHARS = 2_500
+        const val MAX_ERROR_CHARS = 240
     }
 }
