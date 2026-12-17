@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
-      TAVILY_API_KEY: \${{ secrets.TAVILY_API_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
     steps:
       - name: Check Tavily Search API from GitHub runner
         shell: bash
@@ -41,7 +41,7 @@ jobs:
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json' \
             -H 'User-Agent: Zhorik-CI/1.0' \
-            "\${AUTH_ARGS[@]}" \
+            "${AUTH_ARGS[@]}" \
             --data '{"query":"OpenAI official website","search_depth":"basic","max_results":1}')"
           echo "Tavily HTTP status: $STATUS"
           grep -iE '^(HTTP/|server:|content-type:|x-cache:|via:|x-amz-cf-id:|cf-ray:)' "$HEADERS" || true
