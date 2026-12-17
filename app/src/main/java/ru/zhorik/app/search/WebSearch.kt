@@ -103,22 +103,24 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         }
     }
 
-    private fun readErrorBody(connection: HttpsURLConnection): String = try {
-        val stream = connection.errorStream ?: return ""
-        stream.use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(512)
-            var remaining = MAX_ERROR_BODY_BYTES
-            while (remaining > 0) {
-                val count = input.read(buffer, 0, minOf(buffer.size, remaining))
-                if (count < 0) break
-                output.write(buffer, 0, count)
-                remaining -= count
+    private fun readErrorBody(connection: HttpsURLConnection): String {
+        return try {
+            val stream = connection.errorStream ?: return ""
+            stream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(512)
+                var remaining = MAX_ERROR_BODY_BYTES
+                while (remaining > 0) {
+                    val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    remaining -= count
+                }
+                output.toString(Charsets.UTF_8.name())
             }
-            output.toString(Charsets.UTF_8.name())
+        } catch (_: Exception) {
+            ""
         }
-    } catch (_: Exception) {
-        ""
     }
 
     private fun JSONObject.stringOrEmpty(name: String) = if (isNull(name)) "" else optString(name)
