@@ -99,6 +99,8 @@ fun SettingsScreen(
                 Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
             }
 
+            SearchSettingsSection()
+
             VoiceSettingsSection(state = voice, speaking = speaking, actions = voiceActions)
 
             Text("Диагностика", style = MaterialTheme.typography.titleMedium)
