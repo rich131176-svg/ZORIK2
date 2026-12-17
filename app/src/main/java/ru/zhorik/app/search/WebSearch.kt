@@ -171,8 +171,17 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             } else {
                 direct
             }
-        } catch (_: IOException) {
-            SearchResult.Failure("нет связи с сервисом поиска")
+        } catch (e: IOException) {
+            val detail = e.message
+                ?.replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
+                ?.replace(Regex("[\\r\\n\\t]+"), " ")
+                ?.trim()
+                ?.take(MAX_ERROR_CHARS)
+                .orEmpty()
+            SearchResult.Failure(
+                if (detail.isBlank()) "ошибка соединения с сервисом поиска"
+                else "ошибка соединения с сервисом поиска: $detail"
+            )
         } catch (_: JSONException) {
             SearchResult.Failure("сервис поиска прислал непонятный ответ")
         }
@@ -285,7 +294,10 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Accept", "application/json, text/event-stream")
             connection.setRequestProperty("Authorization", "Bearer $key")
-            connection.setRequestProperty("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+            // The protocol version header is only valid after initialize succeeds.
+            if (payload.optString("method") != "initialize") {
+                connection.setRequestProperty("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+            }
             connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5.5")
             sessionId?.let { connection.setRequestProperty("MCP-Session-Id", it) }
             connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
