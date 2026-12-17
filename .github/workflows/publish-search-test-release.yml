@@ -1,0 +1,82 @@
+name: Publish verified search test APK
+on:
+  push:
+    branches:
+      - stage-5-search
+    paths:
+      - '.github/workflows/publish-search-test-release.yml'
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Set unique test release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="0.5.4-test.${GITHUB_RUN_NUMBER}"
+          VERSION_CODE="$((603 + GITHUB_RUN_NUMBER))"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Publishing $VERSION_NAME (versionCode $VERSION_CODE)"
+      - name: Validate and decode signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64"
+          test -n "$KEY_PASSWORD"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zhorik.jks"
+          keytool -list -keystore "$RUNNER_TEMP/zhorik.jks" -storepass "$KEY_PASSWORD" -alias zhorik
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/zhorik.jks" >> "$GITHUB_ENV"
+      - name: Run unit tests
+        run: gradle :app:testDebugUnitTest --stacktrace
+      - name: Build signed release APK
+        run: gradle :app:assembleRelease --stacktrace
+      - name: Verify APK thoroughly
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          unzip -t "$APK"
+          BT="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          BADGING="$("$BT/aapt" dump badging "$APK")"
+          PACKAGE_LINE="$(printf '%s\n' "$BADGING" | grep "^package:")"
+          grep -F "name='ru.zhorik.app'" <<< "$PACKAGE_LINE"
+          grep -F "versionCode='$VERSION_CODE'" <<< "$PACKAGE_LINE"
+          grep -F "versionName='$VERSION_NAME'" <<< "$PACKAGE_LINE"
+          printf '%s\n' "$BADGING" | grep -F "native-code: 'arm64-v8a'"
+          mkdir -p verified
+          cp "$APK" "verified/Zhorik-$VERSION_NAME.apk"
+          sha256sum "verified/Zhorik-$VERSION_NAME.apk"
+          stat -c '%s bytes' "verified/Zhorik-$VERSION_NAME.apk"
+      - name: Publish direct APK asset to GitHub Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION_NAME" "verified/Zhorik-$VERSION_NAME.apk" \
+            --target "$GITHUB_SHA" \
+            --title "Жорик $VERSION_NAME" \
+            --prerelease \
+            --notes "Тестовая сборка интернет-поиска Tavily. APK опубликован только после успешной проверки целостности, подписи, package name, versionCode, versionName и ABI arm64-v8a. Исходный commit: $GITHUB_SHA."

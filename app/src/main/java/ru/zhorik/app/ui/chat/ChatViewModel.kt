@@ -38,6 +38,7 @@ import ru.zhorik.app.memory.MessageEntity
 import ru.zhorik.app.memory.ROLE_ASSISTANT
 import ru.zhorik.app.memory.ROLE_USER
 import ru.zhorik.app.memory.ZhorikDatabase
+import ru.zhorik.app.search.TavilySearch
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.BargeInAudioProbe
@@ -49,6 +50,7 @@ import ru.zhorik.app.tts.RoutingTtsEngine
 import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
 import ru.zhorik.app.tts.VoiceTimings
+import ru.zhorik.app.ui.settings.TAVILY_KEY_NAME
 import ru.zhorik.app.ui.settings.VoiceUiState
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
@@ -74,6 +76,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val gigaChat = GigaChatProvider(
         keyProvider = { secrets.load(KEY_NAME) },
         socketFactoryProvider = { GigaChatTls.socketFactory(app) },
+        webSearch = TavilySearch { secrets.load(TAVILY_KEY_NAME) },
     )
     private val provider: AiProvider = gigaChat
     private val phone = PhoneActions(app)
@@ -330,13 +333,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (prep.message != null) _ui.update { it.copy(error = prep.message, canRetry = false) }
-                currentTtsText = text
+                // Ссылки на источники показываем в чате, но вслух не читаем.
+                val spoken = text.substringBefore(SOURCES_MARK)
+                currentTtsText = spoken
                 VoiceTimings.firstSoundNanos = 0L
                 val timedSound = timingSoundPending
                 timingSoundPending = false
                 startBargeInCaptureIfReady()
                 if (timedSound) watchFirstSound(System.nanoTime())
-                val problem = tts.speak(text, settings.speed, settings.voiceId)
+                val problem = tts.speak(spoken, settings.speed, settings.voiceId)
                 if (bargeInTriggered) {
                     // TTS was stopped by VAD; let the independent capture finish ASR before cleanup.
                     bargeInJob?.join()
@@ -701,6 +706,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val KEY_NAME = "gigachat_auth_key"
+        const val SOURCES_MARK = "\n\nИсточники:"
         const val MAX_HISTORY_CHARS = 24_000
         const val RELISTEN_DELAY_MS = 400L
         const val SOUND_WATCH_TIMEOUT_NANOS = 20_000_000_000L
