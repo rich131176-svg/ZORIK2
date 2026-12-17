@@ -32,6 +32,14 @@ internal fun extractCloudFrontRequestId(rawBody: String): String? =
     Regex("""(?i)Request ID:\s*([A-Za-z0-9_+/=-]+)""")
         .find(rawBody)?.groupValues?.getOrNull(1)
 
+internal fun isHtmlErrorPage(rawBody: String, contentType: String?): Boolean {
+    val type = contentType.orEmpty()
+    val body = rawBody.trimStart()
+    return type.contains("text/html", ignoreCase = true) ||
+        body.startsWith("<!doctype html", ignoreCase = true) ||
+        body.startsWith("<html", ignoreCase = true)
+}
+
 internal fun extractTavilyErrorReason(rawBody: String): String {
     if (rawBody.isBlank()) return ""
     return try {
@@ -191,6 +199,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
 
     private fun request(key: String, query: String): SearchResult {
         val body = JSONObject()
+            .put("api_key", key)
             .put("query", query)
             .put("search_depth", "basic")
             .put("max_results", MAX_RESULTS)
@@ -207,21 +216,24 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5")
             connection.setRequestProperty("X-Client-Source", "zhorik-android")
-            connection.setRequestProperty("Authorization", "Bearer $key")
-            // Tavily documents tavilyApiKey query-parameter authentication as an alternative.
+            // Tavily REST authentication: api_key is sent in the JSON request body.
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             if (code !in 200..299) {
                 val errorBody = readBody(connection, error = true)
+                val contentType = connection.getHeaderField("content-type")
+                val server = connection.getHeaderField("server")
+                val xCache = connection.getHeaderField("x-cache")
+                val via = connection.getHeaderField("via")
+                val cfRay = connection.getHeaderField("cf-ray")
+                val cfId = connection.getHeaderField("x-amz-cf-id")
+                    ?: extractCloudFrontRequestId(errorBody)
                 val cloudFront = isCloudFrontErrorPage(errorBody) ||
-                    connection.getHeaderField("x-cache")?.contains("cloudfront", true) == true
+                    xCache?.contains("cloudfront", true) == true
                 return SearchResult.Failure(
                     errorText(
-                        code, errorBody, key,
-                        connection.getHeaderField("x-amz-cf-id") ?: extractCloudFrontRequestId(errorBody),
-                        connection.getHeaderField("x-cache"),
-                        connection.getHeaderField("server"),
-                        cloudFront,
+                        code, errorBody, key, cfId, xCache, server, cloudFront,
+                        contentType, via, cfRay,
                     )
                 )
             }
@@ -379,7 +391,11 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         xCache: String?,
         server: String?,
         cloudFront: Boolean,
+        contentType: String?,
+        via: String?,
+        cfRay: String?,
     ): String {
+        val htmlError = isHtmlErrorPage(rawBody, contentType)
         val reason = if (cloudFront) {
             buildString {
                 append("запрос заблокирован на уровне CloudFront")
@@ -394,14 +410,38 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
                 .replace(Regex("[\\r\\n\\t]+"), " ")
                 .trim()
         }.take(MAX_ERROR_CHARS)
-        val label = when (code) {
-            401 -> "ключ Tavily не принят"
-            403 -> "Tavily запретил доступ"
-            429 -> "слишком много запросов к поиску"
-            432, 433 -> "закончился лимит Tavily"
+        val label = when {
+            code == 403 && cloudFront -> "403: запрос отклонён CloudFront"
+            code == 403 && htmlError -> "403: получена HTML-страница отказа (вероятен WAF/прокси)"
+            code == 403 -> "403: API вернул отказ (проверьте ключ и права тарифа)"
+            code == 401 -> "ключ Tavily не принят"
+            code == 429 -> "слишком много запросов к поиску"
+            code == 432 || code == 433 -> "закончился лимит Tavily"
             else -> "ошибка сервиса поиска"
         }
-        return "$label (HTTP $code)" + if (reason.isBlank()) "" else ": $reason"
+        val safePreview = rawBody
+            .replace(key, "[секрет скрыт]")
+            .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
+            .replace(Regex("(?i)(\\"?api_key\\"?\\s*[:=]\\s*\\"?)[^\\",&}\\s]+"), "$1[секрет скрыт]")
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .trim()
+            .take(200)
+        val headers = listOf(
+            "Content-Type" to contentType,
+            "Server" to server,
+            "X-Cache" to xCache,
+            "Via" to via,
+            "CF-Ray" to cfRay,
+            "X-Amz-Cf-Id" to cfId,
+        ).mapNotNull { (name, value) ->
+            value?.takeIf { it.isNotBlank() }?.let { "$name=$it" }
+        }.joinToString("; ")
+        return buildString {
+            append("$label (HTTP $code)")
+            if (headers.isNotBlank()) append("; headers: ").append(headers)
+            if (reason.isNotBlank()) append("; reason: ").append(reason)
+            if (safePreview.isNotBlank()) append("; body[0..200]: ").append(safePreview)
+        }
     }
 
     private companion object {
