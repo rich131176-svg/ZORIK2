@@ -139,6 +139,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun send(text: String, fromVoice: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty() || _ui.value.sending) return
+        if (pendingCall != null) {
+            handleCallConfirmation(clean)
+            return
+        }
         stopSpeaking()
         val timed = timingPending
         timingPending = false
@@ -146,6 +150,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var reply: String? = null
             var leftApp = false
+            var forceCallListen = false
             val replyStartNanos = System.nanoTime()
             try {
                 val now = System.currentTimeMillis()
@@ -154,13 +159,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 ).also { _conversationId.value = it }
                 dao.insertMessage(MessageEntity(conversationId = id, role = ROLE_USER, text = clean, createdAt = now))
                 // Команды телефона выполняются на месте, без обращения к ИИ.
-                val command = phone.handle(clean)
-                if (command != null) {
-                    saveReply(id, command.text)
-                    leftApp = command.leavesApp
-                    reply = command.text
+                val callCommand = PhoneCommandParser.parse(clean) as? ru.zhorik.app.device.PhoneCommand.Call
+                if (callCommand != null) {
+                    val resolved = phone.resolveCall(callCommand.name)
+                    val target = resolved.first
+                    val error = resolved.second
+                    if (target != null) {
+                        pendingCall = target
+                        reply = "Звоню " + target.contact + "?"
+                        forceCallListen = true
+                        saveReply(id, reply!!)
+                    } else if (error != null) {
+                        reply = error.text
+                        leftApp = error.leavesApp
+                        saveReply(id, reply!!)
+                    }
                 } else {
-                    reply = requestReply(id)
+                    val command = phone.handle(clean)
+                    if (command != null) {
+                        saveReply(id, command.text)
+                        leftApp = command.leavesApp
+                        reply = command.text
+                    } else {
+                        reply = requestReply(id)
+                    }
                 }
             } finally {
                 _ui.update { it.copy(sending = false) }
@@ -171,7 +193,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 publishTiming()
             }
             if (reply != null && !leftApp && (fromVoice || voiceStore.load().speakAllReplies)) {
-                speak(reply, continueListening = fromVoice)
+                speak(reply, continueListening = fromVoice, forceListen = forceCallListen)
             }
         }
     }
