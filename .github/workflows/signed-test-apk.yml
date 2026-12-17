@@ -6,6 +6,7 @@ on:
       - stage-5-search
       - stage-5-voice-call-confirmation
       - fix/tavily-403-diagnostics
+      - fix/tavily-client-source-header
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,8 +16,8 @@ jobs:
     env:
       KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      VERSION_NAME: 0.5.2-test2
-      VERSION_CODE: 602
+      VERSION_NAME: 0.5.2-test3
+      VERSION_CODE: 603
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -56,6 +57,6 @@ jobs:
           sha256sum "Zhorik-$VERSION_NAME-signed.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: zhorik-0.5.2-test2-signed
-          path: Zhorik-0.5.2-test2-signed.apk
+          name: zhorik-0.5.2-test3-signed
+          path: Zhorik-0.5.2-test3-signed.apk
           retention-days: 30
