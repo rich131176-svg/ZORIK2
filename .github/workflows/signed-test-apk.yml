@@ -2,6 +2,8 @@ name: Signed test APK
 on:
   push:
     branches:
+      - stage-4-barge-in
+      - stage-5-search
       - stage-5-voice-call-confirmation
   workflow_dispatch:
 permissions:
