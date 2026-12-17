@@ -97,7 +97,15 @@ internal fun parseMcpSearchHits(response: JSONObject): List<SearchHit> {
         }
     }
 
-    val root = candidates.firstOrNull() ?: return emptyList()
+    val root = candidates.firstOrNull()
+    if (root == null) {
+        val content = rpcResult.optJSONArray("content") ?: JSONArray()
+        for (i in 0 until content.length()) {
+            val text = content.optJSONObject(i)?.optString("text").orEmpty()
+            if (text.isNotBlank()) return parseFormattedMcpResults(text)
+        }
+        return emptyList()
+    }
     val results = root.optJSONArray("results") ?: return emptyList()
     return (0 until results.length()).mapNotNull { index ->
         val item = results.optJSONObject(index) ?: return@mapNotNull null
@@ -110,6 +118,38 @@ internal fun parseMcpSearchHits(response: JSONObject): List<SearchHit> {
             text = item.optString("raw_content").ifBlank { item.optString("content") }.take(MAX_PAGE_CHARS),
         )
     }
+}
+
+internal fun parseFormattedMcpResults(text: String): List<SearchHit> {
+    val hits = mutableListOf<SearchHit>()
+    var title = ""
+    var url = ""
+    val body = StringBuilder()
+    fun finish() {
+        if (url.isNotBlank()) hits += SearchHit(title, url, "", body.toString().trim().take(MAX_PAGE_CHARS))
+        title = ""
+        url = ""
+        body.setLength(0)
+    }
+    text.lineSequence().forEach { line ->
+        when {
+            line.startsWith("Title: ") && url.isNotBlank() -> {
+                finish()
+                title = line.removePrefix("Title: ").trim()
+            }
+            line.startsWith("Title: ") -> title = line.removePrefix("Title: ").trim()
+            line.startsWith("URL: ") -> {
+                if (url.isNotBlank()) finish()
+                url = line.removePrefix("URL: ").trim()
+            }
+            line.startsWith("Content: ") || line.startsWith("Raw Content: ") -> {
+                if (body.isNotEmpty()) body.append(' ')
+                body.append(line.substringAfter(": ").trim())
+            }
+        }
+    }
+    finish()
+    return hits
 }
 
 class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
@@ -206,11 +246,11 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             .put("id", 2)
             .put("method", "tools/call")
             .put("params", JSONObject()
-                .put("name", "tavily-search")
+                .put("name", "tavily_search")
                 .put("arguments", JSONObject()
                     .put("query", query)
                     .put("search_depth", "basic")
-                    .put("max_results", MAX_RESULTS)
+                    .put("max_results", 5)
                     .put("include_raw_content", true)
                     .put("include_answer", false)))
         val toolResponse = postMcp(key, call, sessionId)
