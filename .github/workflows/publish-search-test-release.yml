@@ -48,6 +48,8 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/zhorik.jks"
           keytool -list -keystore "$RUNNER_TEMP/zhorik.jks" -storepass "$KEY_PASSWORD" -alias zhorik
           echo "KEYSTORE_PATH=$RUNNER_TEMP/zhorik.jks" >> "$GITHUB_ENV"
+      - name: Run unit tests
+        run: gradle :app:testDebugUnitTest --stacktrace
       - name: Build signed release APK
         run: gradle :app:assembleRelease --stacktrace
       - name: Verify APK thoroughly
