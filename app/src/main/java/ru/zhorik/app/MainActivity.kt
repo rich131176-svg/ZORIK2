@@ -65,6 +65,16 @@ class MainActivity : ComponentActivity() {
                         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                     }
 
+                    val callPermission = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission(),
+                    ) { granted ->
+                        vm.onCallPermissionResult(granted)
+                    }
+
+                    LaunchedEffect(ui.callPermissionRequested) {
+                        if (ui.callPermissionRequested) callPermission.launch(Manifest.permission.CALL_PHONE)
+                    }
+
                     val micPermission = rememberLauncherForActivityResult(
                         ActivityResultContracts.RequestPermission(),
                     ) { granted ->

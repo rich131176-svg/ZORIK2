@@ -78,10 +78,11 @@ class AndroidSpeechEngine(private val context: Context) : SpeechRecognizerEngine
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-            // Подсказки службе, чтобы она не обрывала фразу на коротких паузах.
-            // Это только пожелания: служба вправе их игнорировать, действие нужно проверить на телефоне.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            // Укорачиваем ожидание тишины после фразы: стандартные 2–2,5 секунды
+            // заметно тормозят короткие команды и подтверждения «да/нет».
+            // Это подсказки системной службе: она вправе их игнорировать.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
         }
         sr.startListening(intent)
 

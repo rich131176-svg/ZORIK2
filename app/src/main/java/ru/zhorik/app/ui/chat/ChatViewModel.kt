@@ -1,6 +1,7 @@
 package ru.zhorik.app.ui.chat
 
 import android.app.Application
+import android.Manifest
 import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,6 +29,9 @@ import ru.zhorik.app.ai.ChatMessage
 import ru.zhorik.app.ai.Role
 import ru.zhorik.app.ai.gigachat.GigaChatProvider
 import ru.zhorik.app.ai.gigachat.GigaChatTls
+import ru.zhorik.app.device.PhoneActions
+import ru.zhorik.app.device.CallTarget
+import ru.zhorik.app.device.PhoneCommandParser
 import ru.zhorik.app.diagnostics.CrashLog
 import ru.zhorik.app.memory.ConversationEntity
 import ru.zhorik.app.memory.MessageEntity
@@ -60,6 +64,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val listening: Boolean = false,
         val partialText: String = "",
         val speaking: Boolean = false,
+        val callPermissionRequested: Boolean = false,
     )
 
     private class TtsPrep(val ready: Boolean, val message: String?)
@@ -71,6 +76,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         socketFactoryProvider = { GigaChatTls.socketFactory(app) },
     )
     private val provider: AiProvider = gigaChat
+    private val phone = PhoneActions(app)
+    private var pendingCall: CallTarget? = null
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
@@ -132,12 +139,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun send(text: String, fromVoice: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty() || _ui.value.sending) return
+        if (pendingCall != null) {
+            handleCallConfirmation(clean)
+            return
+        }
         stopSpeaking()
         val timed = timingPending
         timingPending = false
         _ui.update { it.copy(sending = true, error = null, canRetry = false) }
         viewModelScope.launch {
             var reply: String? = null
+            var leftApp = false
+            var forceCallListen = false
             val replyStartNanos = System.nanoTime()
             try {
                 val now = System.currentTimeMillis()
@@ -145,7 +158,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ConversationEntity(title = clean.take(40), createdAt = now, updatedAt = now),
                 ).also { _conversationId.value = it }
                 dao.insertMessage(MessageEntity(conversationId = id, role = ROLE_USER, text = clean, createdAt = now))
-                reply = requestReply(id)
+                // Команды телефона выполняются на месте, без обращения к ИИ.
+                val callCommand = PhoneCommandParser.parse(clean) as? ru.zhorik.app.device.PhoneCommand.Call
+                if (callCommand != null) {
+                    // Чтение телефонной книги через ContentResolver не должно блокировать UI-поток.
+                    val resolved = withContext(Dispatchers.IO) { phone.resolveCall(callCommand.name) }
+                    val target = resolved.first
+                    val error = resolved.second
+                    if (target != null) {
+                        pendingCall = target
+                        reply = "Звоню " + target.contact + "?"
+                        forceCallListen = true
+                        saveReply(id, reply!!)
+                    } else if (error != null) {
+                        reply = error.text
+                        leftApp = error.leavesApp
+                        saveReply(id, reply!!)
+                    }
+                } else {
+                    val command = phone.handle(clean)
+                    if (command != null) {
+                        saveReply(id, command.text)
+                        leftApp = command.leavesApp
+                        reply = command.text
+                    } else {
+                        reply = requestReply(id)
+                    }
+                }
             } finally {
                 _ui.update { it.copy(sending = false) }
             }
@@ -154,8 +193,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (reply != null) timingSoundPending = true
                 publishTiming()
             }
-            if (reply != null && (fromVoice || voiceStore.load().speakAllReplies)) {
-                speak(reply, continueListening = fromVoice)
+            if (reply != null && !leftApp && (fromVoice || voiceStore.load().speakAllReplies)) {
+                speak(reply, continueListening = fromVoice, forceListen = forceCallListen)
             }
         }
     }
@@ -174,6 +213,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         startListening()
+    }
+
+    private fun handleCallConfirmation(text: String) {
+        val target = pendingCall ?: return
+        when (PhoneCommandParser.parseCallConfirmation(text)) {
+            PhoneCommandParser.CallConfirmation.YES -> {
+                if (ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                    pendingCall = null
+                    phone.callNow(target)
+                } else {
+                    _ui.update { it.copy(callPermissionRequested = true) }
+                }
+            }
+            PhoneCommandParser.CallConfirmation.NO -> {
+                pendingCall = null
+                speak("Хорошо, вызов отменён.", continueListening = false)
+            }
+            PhoneCommandParser.CallConfirmation.UNKNOWN -> {
+                speak("Не расслышал. Скажи «да», чтобы позвонить, или «нет», чтобы отменить.", continueListening = false, forceListen = true)
+            }
+        }
+    }
+
+    fun onCallPermissionResult(granted: Boolean) {
+        _ui.update { it.copy(callPermissionRequested = false) }
+        val target = pendingCall ?: return
+        pendingCall = null
+        if (granted) phone.callNow(target) else speak("Разрешение на звонки не получено. Вызов отменён.", continueListening = false)
     }
 
     private fun startListening() {
@@ -230,11 +297,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val history = buildHistory(dao.messagesOnce(conversationId))
         return when (val result = provider.reply(history)) {
             is AiResult.Success -> {
-                val now = System.currentTimeMillis()
-                dao.insertMessage(
-                    MessageEntity(conversationId = conversationId, role = ROLE_ASSISTANT, text = result.text, createdAt = now),
-                )
-                dao.touch(conversationId, now)
+                saveReply(conversationId, result.text)
                 result.text
             }
             is AiResult.Failure -> {
@@ -244,9 +307,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun saveReply(conversationId: Long, text: String) {
+        val now = System.currentTimeMillis()
+        dao.insertMessage(
+            MessageEntity(conversationId = conversationId, role = ROLE_ASSISTANT, text = text, createdAt = now),
+        )
+        dao.touch(conversationId, now)
+    }
+
     // ---------- Озвучка ----------
 
-    private fun speak(text: String, continueListening: Boolean) {
+    private fun speak(text: String, continueListening: Boolean, forceListen: Boolean = false) {
         speakJob?.cancel()
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _ui.update { it.copy(speaking = true) }
@@ -276,7 +347,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     _voiceUi.update { it.copy(message = problem) }
                     return@launch
                 }
-                if (continueListening && settings.keepListening) {
+                if (forceListen || (continueListening && settings.keepListening)) {
                     delay(RELISTEN_DELAY_MS)
                     startListening()
                 }
@@ -447,12 +518,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun checkBargeInAudio() {
         audioProbeJob?.cancel()
-        _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        if (!_ui.value.speaking) {
+            _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        }
         audioProbeJob = viewModelScope.launch {
             val result = BargeInAudioProbe.inspect()
             val timing = timingText()
-            _voiceUi.update {
-                it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+            // The probe uses a separate VOICE_RECOGNITION session. Its result must never
+            // overwrite the live VOICE_COMMUNICATION capture status while TTS is speaking.
+            if (!_ui.value.speaking && bargeInJob?.isActive != true) {
+                _voiceUi.update {
+                    it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+                }
             }
         }
     }
@@ -461,7 +538,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadBargeInModels() {
         if (bargeInModelsJob?.isActive == true) return
         if (bargeInModelStorage.installed() != null) {
-            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели уже установлены. Автоматическое перебивание пока не подключено.") }
+            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели T-one и Silero уже установлены. Запуск перебивания выполняется автоматически во время озвучки.") }
             return
         }
         bargeInModelsJob = viewModelScope.launch {
@@ -478,7 +555,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             val message = when (result) {
-                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Само перебивание пока не включено."
+                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Перебивание запускается автоматически во время озвучки, если разрешён доступ к микрофону."
                 is BargeInModelStorage.Result.Failure -> result.message
             }
             _voiceUi.update { it.copy(bargeInModelsLoading = false, bargeInModelsStatus = message) }
