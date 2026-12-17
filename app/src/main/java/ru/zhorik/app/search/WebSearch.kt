@@ -23,6 +23,15 @@ interface WebSearch {
  * Извлекает человекочитаемую причину из форматов ошибок Tavily.
  * Например: {"detail":{"error":"Invalid API key"}}.
  */
+internal fun isCloudFrontErrorPage(rawBody: String): Boolean =
+    rawBody.contains("The request could not be satisfied", ignoreCase = true) &&
+        (rawBody.contains("cloudfront", ignoreCase = true) ||
+            rawBody.contains("403 ERROR", ignoreCase = true))
+
+internal fun extractCloudFrontRequestId(rawBody: String): String? =
+    Regex("""(?i)Request ID:\\s*([A-Za-z0-9_+/=-]+)""")
+        .find(rawBody)?.groupValues?.getOrNull(1)
+
 internal fun extractTavilyErrorReason(rawBody: String): String {
     if (rawBody.isBlank()) return ""
     return try {
@@ -81,10 +90,27 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.readTimeout = 30_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5")
+            // Tavily SDKs identify their client with this header; send a stable app identifier.
+            connection.setRequestProperty("X-Client-Source", "zhorik-android")
             connection.setRequestProperty("Authorization", "Bearer $key")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
-            if (code !in 200..299) return SearchResult.Failure(errorText(code, readErrorBody(connection), key))
+            if (code !in 200..299) {
+                val errorBody = readErrorBody(connection)
+                return SearchResult.Failure(
+                    errorText(
+                        code = code,
+                        rawBody = errorBody,
+                        key = key,
+                        cloudFrontRequestId = connection.getHeaderField("x-amz-cf-id")
+                            ?: extractCloudFrontRequestId(errorBody),
+                        xCache = connection.getHeaderField("x-cache"),
+                        server = connection.getHeaderField("server"),
+                    ),
+                )
+            }
             val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val results = JSONObject(text).getJSONArray("results")
             val hits = (0 until results.length()).map { index ->
@@ -125,13 +151,30 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
 
     private fun JSONObject.stringOrEmpty(name: String) = if (isNull(name)) "" else optString(name)
 
-    private fun errorText(code: Int, rawBody: String, key: String): String {
-        val safeReason = extractTavilyErrorReason(rawBody)
-            .replace(key, "[секрет скрыт]")
-            .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
-            .replace(Regex("[\\r\\n\\t]+"), " ")
-            .trim()
-            .take(MAX_ERROR_CHARS)
+    private fun errorText(
+        code: Int,
+        rawBody: String,
+        key: String,
+        cloudFrontRequestId: String?,
+        xCache: String?,
+        server: String?,
+    ): String {
+        val isCloudFront = isCloudFrontErrorPage(rawBody) ||
+            xCache?.contains("cloudfront", ignoreCase = true) == true
+        val safeReason = if (isCloudFront) {
+            buildString {
+                append("запрос заблокирован на уровне CloudFront")
+                cloudFrontRequestId?.takeIf { it.isNotBlank() }?.let { append("; Request ID: ").append(it) }
+                xCache?.takeIf { it.isNotBlank() }?.let { append("; X-Cache: ").append(it) }
+                server?.takeIf { it.isNotBlank() }?.let { append("; Server: ").append(it) }
+            }
+        } else {
+            extractTavilyErrorReason(rawBody)
+                .replace(key, "[секрет скрыт]")
+                .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .trim()
+        }.take(MAX_ERROR_CHARS)
         val label = when (code) {
             401 -> "ключ Tavily не принят"
             403 -> "Tavily запретил доступ"
