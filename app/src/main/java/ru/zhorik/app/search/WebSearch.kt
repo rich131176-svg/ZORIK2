@@ -164,12 +164,14 @@ internal fun parseFormattedMcpResults(text: String): List<SearchHit> {
 }
 
 internal data class TavilySearchRequestSpec(
-    val authorization: String,
+    val authorization: String?,
+    val keyless: Boolean,
     val body: String,
 )
 
-/** Mirrors Tavily's documented REST contract: Bearer auth header + query-only JSON body. */
-internal fun buildTavilySearchRequest(key: String, query: String): TavilySearchRequestSpec {
+/** Mirrors Tavily's documented REST contract: Bearer auth or official keyless mode. */
+internal fun buildTavilySearchRequest(key: String?, query: String): TavilySearchRequestSpec {
+    val cleanKey = key?.trim().orEmpty()
     val body = JSONObject()
         .put("query", query)
         .put("search_depth", "basic")
@@ -178,7 +180,8 @@ internal fun buildTavilySearchRequest(key: String, query: String): TavilySearchR
         .put("include_published_date", true)
         .toString()
     return TavilySearchRequestSpec(
-        authorization = "Bearer $key",
+        authorization = cleanKey.takeIf { it.isNotEmpty() }?.let { "Bearer $it" },
+        keyless = cleanKey.isEmpty(),
         body = body,
     )
 }
@@ -206,11 +209,19 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
                         .take(MAX_ERROR_CHARS)
                     SearchResult.Failure(detail.ifBlank { "ошибка резервного MCP-маршрута" })
                 }
-                if (remote is SearchResult.Success) remote
-                else SearchResult.Failure(
-                    "REST Tavily вернул 403: ${direct.message}. Диагностика GET /usage: $usageDiagnostic. " +
-                        "Резервный MCP: ${(remote as? SearchResult.Failure)?.message.orEmpty()}"
-                )
+                if (remote is SearchResult.Success) {
+                    remote
+                } else {
+                    // Tavily officially supports a rate-limited keyless Search mode.
+                    // It can recover from a rejected account key without exposing secrets.
+                    val keyless = requestKeyless(query)
+                    if (keyless is SearchResult.Success) keyless
+                    else SearchResult.Failure(
+                        "REST Tavily вернул 403: ${direct.message}. Диагностика GET /usage: $usageDiagnostic. " +
+                            "MCP: ${(remote as? SearchResult.Failure)?.message.orEmpty()}. " +
+                            "Keyless Search: ${(keyless as? SearchResult.Failure)?.message.orEmpty()}"
+                    )
+                }
             } else {
                 direct
             }
@@ -277,7 +288,13 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         }
     }
 
-    private fun request(key: String, query: String): SearchResult {
+    private fun request(key: String, query: String): SearchResult =
+        requestInternal(key, query)
+
+    private fun requestKeyless(query: String): SearchResult =
+        requestInternal(null, query)
+
+    private fun requestInternal(key: String?, query: String): SearchResult {
         val requestSpec = buildTavilySearchRequest(key, query)
         val body = requestSpec.body
         val connection = URL(URL_SEARCH).openConnection() as HttpsURLConnection
@@ -288,7 +305,10 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Authorization", requestSpec.authorization)
+            requestSpec.authorization?.let { connection.setRequestProperty("Authorization", it) }
+            if (requestSpec.keyless) {
+                connection.setRequestProperty("X-Tavily-Access-Mode", "keyless")
+            }
             connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5.6")
             connection.setRequestProperty("X-Client-Source", "zhorik-android")
             // Tavily REST uses HTTP Bearer authentication; never put the secret in JSON body or logs.
@@ -307,7 +327,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
                     xCache?.contains("cloudfront", true) == true
                 return SearchResult.Failure(
                     errorText(
-                        code, errorBody, key, cfId, xCache, server, cloudFront,
+                        code, errorBody, key.orEmpty(), cfId, xCache, server, cloudFront,
                         contentType, via, cfRay,
                     )
                 )
