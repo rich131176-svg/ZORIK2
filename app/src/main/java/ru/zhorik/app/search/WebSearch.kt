@@ -214,7 +214,14 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
                 } else {
                     // Tavily officially supports a rate-limited keyless Search mode.
                     // It can recover from a rejected account key without exposing secrets.
-                    val keyless = requestKeyless(query)
+                    val keyless = try {
+                        requestKeyless(query)
+                    } catch (e: Exception) {
+                        val detail = e.message.orEmpty()
+                            .replace(Regex("""[\r\n\t]+"""), " ")
+                            .take(MAX_ERROR_CHARS)
+                        SearchResult.Failure(detail.ifBlank { "ошибка keyless Search" })
+                    }
                     if (keyless is SearchResult.Success) keyless
                     else SearchResult.Failure(
                         "REST Tavily вернул 403: ${direct.message}. Диагностика GET /usage: $usageDiagnostic. " +
@@ -500,7 +507,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             }
         } else {
             extractTavilyErrorReason(rawBody)
-                .replace(key, "[секрет скрыт]")
+                .let { if (key.isBlank()) it else it.replace(key, "[секрет скрыт]") }
                 .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
                 .replace(Regex("[\\r\\n\\t]+"), " ")
                 .trim()
@@ -515,7 +522,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             else -> "ошибка сервиса поиска"
         }
         val safePreview = rawBody
-            .replace(key, "[секрет скрыт]")
+            .let { if (key.isBlank()) it else it.replace(key, "[секрет скрыт]") }
             .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
             .replace(Regex("""(?i)("?api_key"?\s*[:=]\s*"?)[^",&}\s]+"""), "$1[секрет скрыт]")
             .replace(Regex("[\\r\\n\\t]+"), " ")
