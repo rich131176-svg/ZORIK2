@@ -2,6 +2,7 @@ package ru.zhorik.app.search
 
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -16,6 +17,36 @@ sealed interface SearchResult {
 interface WebSearch {
     /** Блокирующий запрос: вызывать только вне главного потока. */
     fun search(query: String): SearchResult
+}
+
+/**
+ * Извлекает человекочитаемую причину из форматов ошибок Tavily.
+ * Например: {"detail":{"error":"Invalid API key"}}.
+ */
+internal fun extractTavilyErrorReason(rawBody: String): String {
+    if (rawBody.isBlank()) return ""
+    return try {
+        val root = JSONObject(rawBody)
+        val detail = root.opt("detail")
+        val nestedDetail = detail as? JSONObject
+        val error = root.opt("error")
+        val nestedError = error as? JSONObject
+
+        sequenceOf(
+            (detail as? String),
+            nestedDetail?.optString("error"),
+            nestedDetail?.optString("message"),
+            nestedDetail?.optString("detail"),
+            (error as? String),
+            nestedError?.optString("message"),
+            nestedError?.optString("detail"),
+            nestedError?.optString("code"),
+            root.optString("message"),
+            root.optString("description"),
+        ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+    } catch (_: JSONException) {
+        rawBody
+    }
 }
 
 /**
@@ -73,7 +104,19 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
     }
 
     private fun readErrorBody(connection: HttpsURLConnection): String = try {
-        connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }?.take(MAX_ERROR_CHARS).orEmpty()
+        val stream = connection.errorStream ?: return ""
+        stream.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(512)
+            var remaining = MAX_ERROR_BODY_BYTES
+            while (remaining > 0) {
+                val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (count < 0) break
+                output.write(buffer, 0, count)
+                remaining -= count
+            }
+            output.toString(Charsets.UTF_8.name())
+        }
     } catch (_: Exception) {
         ""
     }
@@ -81,21 +124,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
     private fun JSONObject.stringOrEmpty(name: String) = if (isNull(name)) "" else optString(name)
 
     private fun errorText(code: Int, rawBody: String, key: String): String {
-        val reason = try {
-            val json = JSONObject(rawBody)
-            sequenceOf("detail", "message", "error", "description")
-                .mapNotNull { name ->
-                    when (val value = json.opt(name)) {
-                        is String -> value
-                        is JSONObject -> value.optString("message").ifBlank { value.optString("detail") }
-                        else -> null
-                    }
-                }
-                .firstOrNull { it.isNotBlank() }.orEmpty()
-        } catch (_: JSONException) {
-            rawBody
-        }
-        val safeReason = reason
+        val safeReason = extractTavilyErrorReason(rawBody)
             .replace(key, "[секрет скрыт]")
             .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
             .replace(Regex("[\\r\\n\\t]+"), " ")
@@ -116,5 +145,6 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         const val MAX_RESULTS = 4
         const val MAX_PAGE_CHARS = 2_500
         const val MAX_ERROR_CHARS = 300
+        const val MAX_ERROR_BODY_BYTES = 4_096
     }
 }
