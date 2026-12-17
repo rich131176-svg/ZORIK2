@@ -22,6 +22,15 @@ class PhoneCommandParserTest {
     }
 
     @Test
+    fun callConfirmationIsExplicit() {
+        assertEquals(PhoneCommandParser.CallConfirmation.YES, PhoneCommandParser.parseCallConfirmation("Да"))
+        assertEquals(PhoneCommandParser.CallConfirmation.YES, PhoneCommandParser.parseCallConfirmation("ага"))
+        assertEquals(PhoneCommandParser.CallConfirmation.NO, PhoneCommandParser.parseCallConfirmation("Нет"))
+        assertEquals(PhoneCommandParser.CallConfirmation.NO, PhoneCommandParser.parseCallConfirmation("не надо"))
+        assertEquals(PhoneCommandParser.CallConfirmation.UNKNOWN, PhoneCommandParser.parseCallConfirmation("может быть"))
+    }
+
+    @Test
     fun ordinaryQuestionsGoToAi() {
         assertNull(parse("Как включить фонарик на айфоне?"))
         assertNull(parse("Открой мне секрет хорошего сна для взрослых"))
