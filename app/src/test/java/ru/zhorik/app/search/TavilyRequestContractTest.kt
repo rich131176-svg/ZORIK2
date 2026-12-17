@@ -38,4 +38,18 @@ class TavilyRequestContractTest {
         assertFalse(request.body.contains("tvly-private"))
     }
 
+    @Test
+    fun keylessModeOmitsBearerAndUsesExplicitModeFlag() {
+        val request = buildTavilySearchRequest(null, "test query")
+        assertEquals(null, request.authorization)
+        assertTrue(request.keyless)
+        assertFalse(request.body.contains("api_key"))
+    }
+
+    @Test
+    fun authenticatedModeDoesNotEnableKeylessFlag() {
+        val request = buildTavilySearchRequest("tvly-test-secret", "test query")
+        assertFalse(request.keyless)
+    }
+
 }
