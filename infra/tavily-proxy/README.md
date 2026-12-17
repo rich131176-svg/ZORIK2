@@ -15,7 +15,7 @@
 
 В репозитории GitHub откройте **Settings → Secrets and variables → Actions** и добавьте четыре Repository secrets:
 
-- `CLOUDFLARE_API_TOKEN` — Cloudflare API Token с правом Workers Scripts: Edit для нужного аккаунта.
+- `CLOUDFLARE_API_TOKEN` — Cloudflare API Token для нужного аккаунта с правами Workers Scripts: Edit и Account Settings: Read.
 - `CLOUDFLARE_ACCOUNT_ID` — Account ID Cloudflare.
 - `TAVILY_API_KEY` — действующий ключ Tavily.
 - `ZHORIK_PROXY_TOKEN` — длинный случайный токен для приложения.
