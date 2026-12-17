@@ -51,6 +51,8 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Authorization", "Bearer $key")
+            // Match Tavily SDK client identification used by the successful Playground request.
+            connection.setRequestProperty("X-Client-Source", "zhorik-android")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             if (code !in 200..299) {
