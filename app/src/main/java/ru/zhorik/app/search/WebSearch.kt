@@ -53,7 +53,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Authorization", "Bearer $key")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
-            if (code !in 200..299) return SearchResult.Failure(errorText(code))
+            if (code !in 200..299) return SearchResult.Failure(errorText(code, readErrorBody(connection), key))
             val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val results = JSONObject(text).getJSONArray("results")
             val hits = (0 until results.length()).map { index ->
@@ -72,18 +72,49 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         }
     }
 
+    private fun readErrorBody(connection: HttpsURLConnection): String = try {
+        connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }?.take(MAX_ERROR_CHARS).orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
     private fun JSONObject.stringOrEmpty(name: String) = if (isNull(name)) "" else optString(name)
 
-    private fun errorText(code: Int) = when (code) {
-        401 -> "ключ Tavily не принят"
-        429 -> "слишком много запросов к поиску"
-        432, 433 -> "закончился лимит Tavily"
-        else -> "ошибка сервиса поиска, код $code"
+    private fun errorText(code: Int, rawBody: String, key: String): String {
+        val reason = try {
+            val json = JSONObject(rawBody)
+            sequenceOf("detail", "message", "error", "description")
+                .mapNotNull { name ->
+                    when (val value = json.opt(name)) {
+                        is String -> value
+                        is JSONObject -> value.optString("message").ifBlank { value.optString("detail") }
+                        else -> null
+                    }
+                }
+                .firstOrNull { it.isNotBlank() }.orEmpty()
+        } catch (_: JSONException) {
+            rawBody
+        }
+        val safeReason = reason
+            .replace(key, "[секрет скрыт]")
+            .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .trim()
+            .take(MAX_ERROR_CHARS)
+        val label = when (code) {
+            401 -> "ключ Tavily не принят"
+            403 -> "Tavily запретил доступ"
+            429 -> "слишком много запросов к поиску"
+            432, 433 -> "закончился лимит Tavily"
+            else -> "ошибка сервиса поиска"
+        }
+        return "$label (HTTP $code)" + if (safeReason.isBlank()) "" else ": $safeReason"
     }
 
     private companion object {
         const val URL_SEARCH = "https://api.tavily.com/search"
         const val MAX_RESULTS = 4
         const val MAX_PAGE_CHARS = 2_500
+        const val MAX_ERROR_CHARS = 300
     }
 }
