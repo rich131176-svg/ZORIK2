@@ -44,3 +44,20 @@ class TavilyMcpParserTest {
         assertEquals("Example", hits[0].title)
     }
 }
+
+    @Test
+    fun parsesOfficialFormattedMcpResults() {
+        val formatted = """Detailed Results:
+
+Title: First result
+URL: https://example.com/one
+Content: First snippet.
+
+Title: Second result
+URL: https://example.com/two
+Content: Second snippet."""
+        val hits = parseFormattedMcpResults(formatted)
+        assertEquals(2, hits.size)
+        assertEquals("First result", hits[0].title)
+        assertEquals("https://example.com/two", hits[1].url)
+    }
