@@ -18,8 +18,6 @@ jobs:
     env:
       KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      VERSION_NAME: 0.5.3-test
-      VERSION_CODE: 602
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +30,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+      - name: Set unique test release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="0.5.4-test.${GITHUB_RUN_NUMBER}"
+          VERSION_CODE="$((603 + GITHUB_RUN_NUMBER))"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Publishing $VERSION_NAME (versionCode $VERSION_CODE)"
       - name: Validate and decode signing key
         shell: bash
         run: |
