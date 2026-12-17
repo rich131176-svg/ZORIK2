@@ -214,6 +214,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         startListening()
     }
 
+    private fun handleCallConfirmation(text: String) {
+        val target = pendingCall ?: return
+        when (PhoneCommandParser.parseCallConfirmation(text)) {
+            PhoneCommandParser.CallConfirmation.YES -> {
+                if (ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                    pendingCall = null
+                    phone.callNow(target)
+                } else {
+                    _ui.update { it.copy(callPermissionRequested = true) }
+                }
+            }
+            PhoneCommandParser.CallConfirmation.NO -> {
+                pendingCall = null
+                speak("Хорошо, вызов отменён.", continueListening = false)
+            }
+            PhoneCommandParser.CallConfirmation.UNKNOWN -> {
+                speak("Не расслышал. Скажи «да», чтобы позвонить, или «нет», чтобы отменить.", continueListening = false, forceListen = true)
+            }
+        }
+    }
+
+    fun onCallPermissionResult(granted: Boolean) {
+        _ui.update { it.copy(callPermissionRequested = false) }
+        val target = pendingCall ?: return
+        pendingCall = null
+        if (granted) phone.callNow(target) else speak("Разрешение на звонки не получено. Вызов отменён.", continueListening = false)
+    }
+
     private fun startListening() {
         if (voiceJob?.isActive == true || _ui.value.sending) return
         _ui.update { it.copy(error = null, canRetry = false, partialText = "") }
@@ -288,7 +316,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Озвучка ----------
 
-    private fun speak(text: String, continueListening: Boolean) {
+    private fun speak(text: String, continueListening: Boolean, forceListen: Boolean = false) {
         speakJob?.cancel()
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             _ui.update { it.copy(speaking = true) }
@@ -318,7 +346,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     _voiceUi.update { it.copy(message = problem) }
                     return@launch
                 }
-                if (continueListening && settings.keepListening) {
+                if (forceListen || (continueListening && settings.keepListening)) {
                     delay(RELISTEN_DELAY_MS)
                     startListening()
                 }
