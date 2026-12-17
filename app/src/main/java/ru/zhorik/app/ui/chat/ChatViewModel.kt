@@ -28,6 +28,7 @@ import ru.zhorik.app.ai.ChatMessage
 import ru.zhorik.app.ai.Role
 import ru.zhorik.app.ai.gigachat.GigaChatProvider
 import ru.zhorik.app.ai.gigachat.GigaChatTls
+import ru.zhorik.app.device.PhoneActions
 import ru.zhorik.app.diagnostics.CrashLog
 import ru.zhorik.app.memory.ConversationEntity
 import ru.zhorik.app.memory.MessageEntity
@@ -71,6 +72,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         socketFactoryProvider = { GigaChatTls.socketFactory(app) },
     )
     private val provider: AiProvider = gigaChat
+    private val phone = PhoneActions(app)
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
@@ -138,6 +140,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(sending = true, error = null, canRetry = false) }
         viewModelScope.launch {
             var reply: String? = null
+            var leftApp = false
             val replyStartNanos = System.nanoTime()
             try {
                 val now = System.currentTimeMillis()
@@ -145,7 +148,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ConversationEntity(title = clean.take(40), createdAt = now, updatedAt = now),
                 ).also { _conversationId.value = it }
                 dao.insertMessage(MessageEntity(conversationId = id, role = ROLE_USER, text = clean, createdAt = now))
-                reply = requestReply(id)
+                // Команды телефона выполняются на месте, без обращения к ИИ.
+                val command = phone.handle(clean)
+                if (command != null) {
+                    saveReply(id, command.text)
+                    leftApp = command.leavesApp
+                    reply = command.text
+                } else {
+                    reply = requestReply(id)
+                }
             } finally {
                 _ui.update { it.copy(sending = false) }
             }
@@ -154,7 +165,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (reply != null) timingSoundPending = true
                 publishTiming()
             }
-            if (reply != null && (fromVoice || voiceStore.load().speakAllReplies)) {
+            if (reply != null && !leftApp && (fromVoice || voiceStore.load().speakAllReplies)) {
                 speak(reply, continueListening = fromVoice)
             }
         }
@@ -230,11 +241,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val history = buildHistory(dao.messagesOnce(conversationId))
         return when (val result = provider.reply(history)) {
             is AiResult.Success -> {
-                val now = System.currentTimeMillis()
-                dao.insertMessage(
-                    MessageEntity(conversationId = conversationId, role = ROLE_ASSISTANT, text = result.text, createdAt = now),
-                )
-                dao.touch(conversationId, now)
+                saveReply(conversationId, result.text)
                 result.text
             }
             is AiResult.Failure -> {
@@ -242,6 +249,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 null
             }
         }
+    }
+
+    private suspend fun saveReply(conversationId: Long, text: String) {
+        val now = System.currentTimeMillis()
+        dao.insertMessage(
+            MessageEntity(conversationId = conversationId, role = ROLE_ASSISTANT, text = text, createdAt = now),
+        )
+        dao.touch(conversationId, now)
     }
 
     // ---------- Озвучка ----------
@@ -447,12 +462,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun checkBargeInAudio() {
         audioProbeJob?.cancel()
-        _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        if (!_ui.value.speaking) {
+            _voiceUi.update { it.copy(bargeInStatus = "Проверяю поддержку эхоподавления телефоном…") }
+        }
         audioProbeJob = viewModelScope.launch {
             val result = BargeInAudioProbe.inspect()
             val timing = timingText()
-            _voiceUi.update {
-                it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+            // The probe uses a separate VOICE_RECOGNITION session. Its result must never
+            // overwrite the live VOICE_COMMUNICATION capture status while TTS is speaking.
+            if (!_ui.value.speaking && bargeInJob?.isActive != true) {
+                _voiceUi.update {
+                    it.copy(bargeInStatus = if (timing == null) result.message else result.message + "\n\n" + timing)
+                }
             }
         }
     }
@@ -461,7 +482,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadBargeInModels() {
         if (bargeInModelsJob?.isActive == true) return
         if (bargeInModelStorage.installed() != null) {
-            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели уже установлены. Автоматическое перебивание пока не подключено.") }
+            _voiceUi.update { it.copy(bargeInModelsStatus = "Офлайн-модели T-one и Silero уже установлены. Запуск перебивания выполняется автоматически во время озвучки.") }
             return
         }
         bargeInModelsJob = viewModelScope.launch {
@@ -478,7 +499,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             val message = when (result) {
-                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Само перебивание пока не включено."
+                is BargeInModelStorage.Result.Success -> "Модели T-one и Silero установлены и проверены. Перебивание запускается автоматически во время озвучки, если разрешён доступ к микрофону."
                 is BargeInModelStorage.Result.Failure -> result.message
             }
             _voiceUi.update { it.copy(bargeInModelsLoading = false, bargeInModelsStatus = message) }
