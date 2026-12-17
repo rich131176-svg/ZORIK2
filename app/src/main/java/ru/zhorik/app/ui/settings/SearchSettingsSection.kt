@@ -28,7 +28,8 @@ const val TAVILY_KEY_NAME = "tavily_api_key"
 fun SearchSettingsSection() {
     val context = LocalContext.current
     val secrets = remember { SecretStore(context.applicationContext) }
-    var hasKey by remember { mutableStateOf(secrets.has(TAVILY_KEY_NAME)) }
+    var savedKey by remember { mutableStateOf(secrets.load(TAVILY_KEY_NAME)) }
+    val hasKey = !savedKey.isNullOrBlank()
     var input by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -39,6 +40,7 @@ fun SearchSettingsSection() {
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(if (hasKey) "Ключ: сохранён" else "Ключ: не задан", style = MaterialTheme.typography.bodyLarge)
+        savedKey?.let { key -> Text("Длина: ${key.length} символов · окончание: …${key.takeLast(4)}", style = MaterialTheme.typography.bodyMedium) }
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
@@ -52,7 +54,7 @@ fun SearchSettingsSection() {
             onClick = {
                 message = try {
                     secrets.save(TAVILY_KEY_NAME, input.filterNot { it.isWhitespace() })
-                    hasKey = true
+                    savedKey = secrets.load(TAVILY_KEY_NAME)
                     input = ""
                     "Ключ поиска сохранён."
                 } catch (e: Exception) {
@@ -65,7 +67,7 @@ fun SearchSettingsSection() {
         OutlinedButton(
             onClick = {
                 secrets.delete(TAVILY_KEY_NAME)
-                hasKey = false
+                savedKey = null
                 message = "Ключ поиска удалён."
             },
             enabled = hasKey,
