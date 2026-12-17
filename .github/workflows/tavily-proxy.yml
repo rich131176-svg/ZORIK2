@@ -5,11 +5,13 @@ on:
     paths:
       - 'infra/tavily-proxy/**'
       - '.github/workflows/tavily-proxy.yml'
+      - '.github/workflows/deploy-tavily-proxy.yml'
   push:
     branches: [stage-5-cloudflare-proxy]
     paths:
       - 'infra/tavily-proxy/**'
       - '.github/workflows/tavily-proxy.yml'
+      - '.github/workflows/deploy-tavily-proxy.yml'
 jobs:
   validate:
     runs-on: ubuntu-latest
