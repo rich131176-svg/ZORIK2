@@ -207,6 +207,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5")
             connection.setRequestProperty("X-Client-Source", "zhorik-android")
+            connection.setRequestProperty("Authorization", "Bearer $key")
             // Tavily documents tavilyApiKey query-parameter authentication as an alternative.
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
@@ -308,7 +309,27 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             val code = connection.responseCode
             val response = readBody(connection, error = code !in 200..299)
             if (code !in 200..299) {
-                throw IOException("Tavily MCP HTTP $code: " + response.take(160))
+                val stage = payload.optString("method").ifBlank { "notification" }
+                val headers = listOf(
+                    "server" to connection.getHeaderField("server"),
+                    "x-cache" to connection.getHeaderField("x-cache"),
+                    "via" to connection.getHeaderField("via"),
+                    "x-amzn-requestid" to connection.getHeaderField("x-amzn-requestid"),
+                    "x-amz-cf-id" to connection.getHeaderField("x-amz-cf-id"),
+                    "date" to connection.getHeaderField("date"),
+                ).mapNotNull { (name, value) ->
+                    value?.takeIf { it.isNotBlank() }?.let { "$name=$it" }
+                }.joinToString("; ")
+                val safeBody = response
+                    .replace(key, "[секрет скрыт]")
+                    .replace(Regex("(?i)tavilyApiKey=[^&\\s]+"), "tavilyApiKey=[секрет скрыт]")
+                    .replace(Regex("[\\r\\n\\t]+"), " ")
+                    .take(160)
+                throw IOException(
+                    "Tavily MCP $stage HTTP $code" +
+                        (if (headers.isBlank()) "" else " [$headers]") +
+                        (if (safeBody.isBlank()) "" else ": $safeBody")
+                )
             }
             return response to connection.getHeaderField("MCP-Session-Id")
                 .let { newId -> newId ?: sessionId }
