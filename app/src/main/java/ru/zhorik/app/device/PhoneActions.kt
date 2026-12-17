@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Settings
 
@@ -19,19 +20,35 @@ data class PhoneReply(val text: String, val leavesApp: Boolean = false)
 
 class PhoneActions(private val context: Context) {
 
+    private class PendingCall(val contact: String, val number: String, val askedAt: Long)
+
+    private var pendingCall: PendingCall? = null
+
     /** null = это не команда для телефона, пусть отвечает ИИ. */
-    fun handle(text: String): PhoneReply? {
-        val command = PhoneCommandParser.parse(text) ?: return null
-        return try {
-            run(command)
-        } catch (e: Exception) {
-            PhoneReply("Не получилось выполнить: ${e.message ?: e.javaClass.simpleName}")
+    fun handle(text: String): PhoneReply? = try {
+        answerPendingCall(text) ?: PhoneCommandParser.parse(text)?.let(::run)
+    } catch (e: Exception) {
+        PhoneReply("Не получилось выполнить: ${e.message ?: e.javaClass.simpleName}")
+    }
+
+    /** Любая другая фраза или долгая пауза отменяют запрошенный звонок. */
+    private fun answerPendingCall(text: String): PhoneReply? {
+        val pending = pendingCall ?: return null
+        pendingCall = null
+        if (SystemClock.elapsedRealtime() - pending.askedAt > CONFIRM_TIMEOUT_MS) return null
+        return when (PhoneCommandParser.normalize(text)) {
+            in YES -> {
+                start(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", pending.number, null)))
+                PhoneReply("Звоню: ${pending.contact}.", leavesApp = true)
+            }
+            in NO -> PhoneReply("Хорошо, не звоню.")
+            else -> null
         }
     }
 
     private fun run(command: PhoneCommand): PhoneReply = when (command) {
         is PhoneCommand.OpenApp -> openApp(command.name)
-        is PhoneCommand.Call -> call(command.name)
+        is PhoneCommand.Call -> askToCall(command.name)
         is PhoneCommand.Torch -> torch(command.on)
         is PhoneCommand.Volume -> volume(command.up)
         PhoneCommand.Battery -> battery()
@@ -60,12 +77,15 @@ class PhoneActions(private val context: Context) {
         return PhoneReply("$state Android не даёт мне переключать его самому, открываю настройки.", leavesApp = true)
     }
 
-    /** Только открывает набор номера: вызов подтверждает сам пользователь кнопкой. */
-    private fun call(name: String): PhoneReply {
-        if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+    private fun granted(permission: String) =
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Только спрашивает: сам вызов идёт после «да» в [answerPendingCall]. */
+    private fun askToCall(name: String): PhoneReply {
+        if (!granted(Manifest.permission.READ_CONTACTS) || !granted(Manifest.permission.CALL_PHONE)) {
             start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
             return PhoneReply(
-                "Нет доступа к контактам. Открыл настройки Жорика: Разрешения → Контакты → Разрешить. Потом повтори команду.",
+                "Нужны разрешения. Открыл настройки Жорика: Разрешения → разрешите «Контакты» и «Телефон». Потом повтори команду.",
                 leavesApp = true,
             )
         }
@@ -89,8 +109,8 @@ class PhoneActions(private val context: Context) {
             return PhoneReply("Нашёл несколько: ${found.take(5).joinToString(", ")}. Скажи «позвони» и имя полностью.")
         }
         val contact = found.first()
-        start(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", numbers.getValue(contact), null)))
-        return PhoneReply("Набираю $contact. Нажми кнопку вызова.", leavesApp = true)
+        pendingCall = PendingCall(contact, numbers.getValue(contact), SystemClock.elapsedRealtime())
+        return PhoneReply("Позвонить контакту $contact?")
     }
 
     private fun torch(on: Boolean): PhoneReply {
@@ -138,6 +158,9 @@ class PhoneActions(private val context: Context) {
     }
 
     private companion object {
+        const val CONFIRM_TIMEOUT_MS = 60_000L
+        val YES = setOf("да", "ага", "давай", "звони", "да звони", "да давай")
+        val NO = setOf("нет", "не надо", "не звони", "отмена", "отбой")
         val ALIASES = mapOf(
             "ютуб" to "youtube",
             "телеграм" to "telegram",
