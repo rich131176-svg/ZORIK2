@@ -14,6 +14,8 @@ import android.os.BatteryManager
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Settings
 
+data class CallTarget(val contact: String, val number: String)
+
 /** [leavesApp] = true, если на экране открылось что-то другое. */
 data class PhoneReply(val text: String, val leavesApp: Boolean = false)
 
@@ -60,23 +62,13 @@ class PhoneActions(private val context: Context) {
         return PhoneReply("$state Android не даёт мне переключать его самому, открываю настройки.", leavesApp = true)
     }
 
-    /** Только открывает набор номера: вызов подтверждает сам пользователь кнопкой. */
-    private fun call(name: String): PhoneReply {
+    fun resolveCall(name: String): Pair<CallTarget?, PhoneReply?> {
         if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-            return PhoneReply(
-                "Нет доступа к контактам. Открыл настройки Жорика: Разрешения → Контакты → Разрешить. Потом повтори команду.",
-                leavesApp = true,
-            )
+            return null to PhoneReply("Нет доступа к контактам. Открыл настройки Жорика: Разрешения → Контакты → Разрешить. Потом повтори команду.", leavesApp = true)
         }
         val numbers = LinkedHashMap<String, String>()
-        context.contentResolver.query(
-            Phone.CONTENT_URI,
-            arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER),
-            null,
-            null,
-            "${Phone.IS_SUPER_PRIMARY} DESC",
-        )?.use { cursor ->
+        context.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, "${Phone.IS_SUPER_PRIMARY} DESC")?.use { cursor ->
             while (cursor.moveToNext()) {
                 val contact = cursor.getString(0) ?: continue
                 val number = cursor.getString(1) ?: continue
@@ -84,13 +76,26 @@ class PhoneActions(private val context: Context) {
             }
         }
         val found = PhoneCommandParser.matchContacts(name, numbers.keys.toList())
-        if (found.isEmpty()) return PhoneReply("Не нашёл контакт «$name».")
-        if (found.size > 1) {
-            return PhoneReply("Нашёл несколько: ${found.take(5).joinToString(", ")}. Скажи «позвони» и имя полностью.")
-        }
+        if (found.isEmpty()) return null to PhoneReply("Не нашёл контакт «" + name + "».")
+        if (found.size > 1) return null to PhoneReply("Нашёл несколько: " + found.take(5).joinToString(", ") + ". Скажи «позвони» и имя полностью.")
         val contact = found.first()
-        start(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", numbers.getValue(contact), null)))
-        return PhoneReply("Набираю $contact. Нажми кнопку вызова.", leavesApp = true)
+        return CallTarget(contact, numbers.getValue(contact)) to null
+    }
+
+    fun callNow(target: CallTarget): PhoneReply {
+        if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return PhoneReply("Нет разрешения на прямой вызов.")
+        return try {
+            start(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", target.number, null)))
+            PhoneReply("Звоню " + target.contact + ".", leavesApp = true)
+        } catch (e: Exception) {
+            PhoneReply("Не удалось начать вызов: " + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private fun call(name: String): PhoneReply {
+        val (target, error) = resolveCall(name)
+        if (error != null) return error
+        return PhoneReply("Чтобы позвонить контакту " + target!!.contact + ", сначала подтверди вызов голосом.")
     }
 
     private fun torch(on: Boolean): PhoneReply {
