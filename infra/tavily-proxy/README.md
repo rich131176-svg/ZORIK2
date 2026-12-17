@@ -11,7 +11,18 @@
 
 Оба значения задаются как **Secret**, не как обычные переменные. Не добавляйте их в Git.
 
-## Развёртывание
+## Автоматическое развёртывание через GitHub Actions
+
+В репозитории GitHub откройте **Settings → Secrets and variables → Actions** и добавьте четыре Repository secrets:
+
+- `CLOUDFLARE_API_TOKEN` — Cloudflare API Token с правом Workers Scripts: Edit для нужного аккаунта.
+- `CLOUDFLARE_ACCOUNT_ID` — Account ID Cloudflare.
+- `TAVILY_API_KEY` — действующий ключ Tavily.
+- `ZHORIK_PROXY_TOKEN` — длинный случайный токен для приложения.
+
+После добавления секретов повторно запустите последний workflow **Tavily proxy validation** через Actions → нужный run → Re-run jobs. Он сначала выполнит проверки, затем автоматически установит два Worker Secrets и развернёт Worker. Если секреты ещё не добавлены, шаги развёртывания будут пропущены, а проверка кода всё равно выполнится.
+
+## Развёртывание вручную (альтернатива)
 
 Из каталога `infra/tavily-proxy`:
 
