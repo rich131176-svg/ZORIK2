@@ -1,6 +1,7 @@
 package ru.zhorik.app.ui.chat
 
 import android.app.Application
+import android.Manifest
 import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,8 @@ import ru.zhorik.app.ai.Role
 import ru.zhorik.app.ai.gigachat.GigaChatProvider
 import ru.zhorik.app.ai.gigachat.GigaChatTls
 import ru.zhorik.app.device.PhoneActions
+import ru.zhorik.app.device.CallTarget
+import ru.zhorik.app.device.PhoneCommandParser
 import ru.zhorik.app.diagnostics.CrashLog
 import ru.zhorik.app.memory.ConversationEntity
 import ru.zhorik.app.memory.MessageEntity
@@ -61,6 +64,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val listening: Boolean = false,
         val partialText: String = "",
         val speaking: Boolean = false,
+        val callPermissionRequested: Boolean = false,
     )
 
     private class TtsPrep(val ready: Boolean, val message: String?)
@@ -73,6 +77,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val provider: AiProvider = gigaChat
     private val phone = PhoneActions(app)
+    private var pendingCall: CallTarget? = null
     private val stt: SpeechRecognizerEngine = AndroidSpeechEngine(app)
     private val tts = RoutingTtsEngine(app)
     private val voiceStore = VoiceSettingsStore(app)
