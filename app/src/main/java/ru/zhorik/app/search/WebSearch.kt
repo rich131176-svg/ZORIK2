@@ -38,10 +38,10 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
     private fun request(key: String, query: String): SearchResult {
         val body = JSONObject()
             .put("query", query)
-            .put("search_depth", "basic")
+            .put("search_depth", "advanced")
             .put("max_results", MAX_RESULTS)
-            .put("include_raw_content", "text")
-            .put("include_published_date", true)
+            .put("include_favicon", true)
+            .put("include_usage", true)
             .toString()
         val connection = URL(URL_SEARCH).openConnection() as HttpsURLConnection
         try {
@@ -52,7 +52,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Authorization", "Bearer $key")
             // Match Tavily SDK client identification used by the successful Playground request.
-            connection.setRequestProperty("X-Client-Source", "zhorik-android")
+            connection.setRequestProperty("X-Client-Source", "tavily-python")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             if (code !in 200..299) {
@@ -133,7 +133,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
 
     private companion object {
         const val URL_SEARCH = "https://api.tavily.com/search"
-        const val MAX_RESULTS = 4
+        const val MAX_RESULTS = 5
         const val MAX_PAGE_CHARS = 2_500
         const val MAX_ERROR_CHARS = 240
     }
