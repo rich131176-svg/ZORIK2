@@ -297,7 +297,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Accept", "application/json, text/event-stream")
-            connection.setRequestProperty("Authorization", "Bearer $key")
+            // Tavily documents tavilyApiKey query-parameter authentication as an alternative.
             // The protocol version header is only valid after initialize succeeds.
             if (payload.optString("method") != "initialize") {
                 connection.setRequestProperty("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
