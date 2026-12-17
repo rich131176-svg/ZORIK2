@@ -2,6 +2,7 @@ package ru.zhorik.app.device
 
 sealed interface PhoneCommand {
     data class OpenApp(val name: String) : PhoneCommand
+    data class Call(val name: String) : PhoneCommand
     data class Torch(val on: Boolean) : PhoneCommand
     data class Volume(val up: Boolean) : PhoneCommand
     object Battery : PhoneCommand
@@ -19,6 +20,7 @@ object PhoneCommandParser {
     private val wifi = Regex("(включи|выключи|открой|проверь|включен ли|работает ли)? ?(wi ?fi|вай ?фай)( включен)?")
     private val bluetooth = Regex("(включи|выключи|открой|проверь|включен ли|работает ли)? ?(bluetooth|блютуз|блютус)( включен)?")
     private val settings = Regex("(открой|запусти) настройки( телефона)?")
+    private val call = Regex("(позвони|набери) (.+)")
     private val open = Regex("(открой|запусти|найди приложение) (.+)")
 
     fun parse(text: String): PhoneCommand? {
@@ -32,6 +34,10 @@ object PhoneCommandParser {
         if (wifi.matches(s)) return PhoneCommand.Wifi(wantsChange(s))
         if (bluetooth.matches(s)) return PhoneCommand.Bluetooth(wantsChange(s))
         if (settings.matches(s)) return PhoneCommand.OpenSettings
+        call.matchEntire(s)?.let { match ->
+            val name = match.groupValues[2]
+            return if (name.split(' ').size <= 3) PhoneCommand.Call(name) else null
+        }
         val name = open.matchEntire(s)?.groupValues?.get(2) ?: return null
         return if (name.split(' ').size <= 3) PhoneCommand.OpenApp(name) else null
     }
@@ -43,6 +49,23 @@ object PhoneCommandParser {
         .removePrefix("жорик ")
         .removeSuffix(" пожалуйста")
         .removePrefix("пожалуйста ")
+
+    /**
+     * Ищет имена из телефонной книги. Сначала точное совпадение, потом по основе слова,
+     * чтобы «позвони маме» находило контакт «Мама».
+     */
+    fun matchContacts(query: String, names: List<String>): List<String> {
+        val wanted = normalize(query)
+        val exact = names.filter { normalize(it) == wanted }
+        if (exact.isNotEmpty()) return exact
+        val stems = wanted.split(' ').map(::stem)
+        return names.filter { name ->
+            val parts = normalize(name).split(' ').map(::stem)
+            stems.all { it in parts }
+        }
+    }
+
+    private fun stem(word: String): String = word.trimEnd { it in "аеиоуыэюяйь" }.ifEmpty { word }
 
     private fun wantsChange(s: String) = s.startsWith("включи ") || s.startsWith("выключи ")
 }

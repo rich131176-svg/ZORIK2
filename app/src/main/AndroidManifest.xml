@@ -6,6 +6,8 @@
     <!-- Только чтобы узнать, включены ли Wi-Fi и Bluetooth -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <!-- Поиск номера по имени для звонка -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- Без этого Android 11+ не покажет приложению службу распознавания речи, -->
     <!-- голосовые движки и список приложений для запуска -->

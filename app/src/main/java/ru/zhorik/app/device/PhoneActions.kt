@@ -1,13 +1,17 @@
 package ru.zhorik.app.device
 
+import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Settings
 
 /** [leavesApp] = true, если на экране открылось что-то другое. */
@@ -27,6 +31,7 @@ class PhoneActions(private val context: Context) {
 
     private fun run(command: PhoneCommand): PhoneReply = when (command) {
         is PhoneCommand.OpenApp -> openApp(command.name)
+        is PhoneCommand.Call -> call(command.name)
         is PhoneCommand.Torch -> torch(command.on)
         is PhoneCommand.Volume -> volume(command.up)
         PhoneCommand.Battery -> battery()
@@ -53,6 +58,39 @@ class PhoneActions(private val context: Context) {
         if (!wantsChange) return PhoneReply(state)
         start(Intent(screen))
         return PhoneReply("$state Android не даёт мне переключать его самому, открываю настройки.", leavesApp = true)
+    }
+
+    /** Только открывает набор номера: вызов подтверждает сам пользователь кнопкой. */
+    private fun call(name: String): PhoneReply {
+        if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            return PhoneReply(
+                "Нет доступа к контактам. Открыл настройки Жорика: Разрешения → Контакты → Разрешить. Потом повтори команду.",
+                leavesApp = true,
+            )
+        }
+        val numbers = LinkedHashMap<String, String>()
+        context.contentResolver.query(
+            Phone.CONTENT_URI,
+            arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER),
+            null,
+            null,
+            "${Phone.IS_SUPER_PRIMARY} DESC",
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val contact = cursor.getString(0) ?: continue
+                val number = cursor.getString(1) ?: continue
+                numbers.getOrPut(contact) { number }
+            }
+        }
+        val found = PhoneCommandParser.matchContacts(name, numbers.keys.toList())
+        if (found.isEmpty()) return PhoneReply("Не нашёл контакт «$name».")
+        if (found.size > 1) {
+            return PhoneReply("Нашёл несколько: ${found.take(5).joinToString(", ")}. Скажи «позвони» и имя полностью.")
+        }
+        val contact = found.first()
+        start(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", numbers.getValue(contact), null)))
+        return PhoneReply("Набираю $contact. Нажми кнопку вызова.", leavesApp = true)
     }
 
     private fun torch(on: Boolean): PhoneReply {
