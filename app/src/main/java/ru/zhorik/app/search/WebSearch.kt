@@ -171,10 +171,14 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         return try {
             val direct = request(key, query)
             if (direct is SearchResult.Failure && direct.message.contains("CloudFront", ignoreCase = true)) {
+                // Probe /usage from the same device/network to distinguish a broad edge/IP block
+                // from an endpoint-specific /search rejection. Never include the API key in output.
+                val usageDiagnostic = probeUsage(key)
                 val remote = searchViaMcp(key, query)
                 if (remote is SearchResult.Success) remote
                 else SearchResult.Failure(
-                    "Прямой API Tavily заблокирован CloudFront; резервный MCP-маршрут тоже не ответил: " +
+                    "Прямой API Tavily отклонён CloudFront. Диагностика GET /usage: $usageDiagnostic. " +
+                        "Резервный MCP-маршрут тоже не ответил: " +
                         (remote as? SearchResult.Failure)?.message.orEmpty()
                 )
             } else {
@@ -194,6 +198,52 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             )
         } catch (_: JSONException) {
             SearchResult.Failure("сервис поиска прислал непонятный ответ")
+        }
+    }
+
+    /**
+     * Проверяет Tavily account usage с того же устройства и сетевого маршрута.
+     * GET /usage использует Bearer auth; результат нужен только для диагностики 403.
+     */
+    private fun probeUsage(key: String): String {
+        val connection = URL(URL_USAGE).openConnection() as HttpsURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer $key")
+            connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5.5")
+            val code = connection.responseCode
+            val body = readBody(connection, error = code !in 200..299)
+            val headers = listOf(
+                "server" to connection.getHeaderField("server"),
+                "x-cache" to connection.getHeaderField("x-cache"),
+                "via" to connection.getHeaderField("via"),
+                "x-amz-cf-id" to connection.getHeaderField("x-amz-cf-id"),
+                "content-type" to connection.getHeaderField("content-type"),
+            ).mapNotNull { (name, value) ->
+                value?.takeIf { it.isNotBlank() }?.let { "$name=$it" }
+            }.joinToString("; ")
+            val safeBody = body
+                .replace(key, "[секрет скрыт]")
+                .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .trim()
+                .take(160)
+            return buildString {
+                append("HTTP ").append(code)
+                if (headers.isNotBlank()) append("; headers: ").append(headers)
+                if (safeBody.isNotBlank()) append("; body[0..160]: ").append(safeBody)
+            }
+        } catch (e: Exception) {
+            val detail = e.message.orEmpty()
+                .replace(key, "[секрет скрыт]")
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .take(120)
+            return "ошибка соединения" + if (detail.isBlank()) "" else ": $detail"
+        } finally {
+            connection.disconnect()
         }
     }
 
@@ -446,6 +496,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
 
     private companion object {
         const val URL_SEARCH = "https://api.tavily.com/search"
+        const val URL_USAGE = "https://api.tavily.com/usage"
         const val MCP_URL = "https://mcp.tavily.com/mcp/"
         const val MCP_PROTOCOL_VERSION = "2025-03-26"
         const val MAX_RESULTS = 4
