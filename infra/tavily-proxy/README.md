@@ -1,6 +1,6 @@
 # Жорик: Tavily proxy (Cloudflare Workers)
 
-Этот небольшой Worker выносит запросы к Tavily с Android-телефона на серверную сторону. Ключ Tavily хранится только в Cloudflare Worker Secrets и не попадает в APK или ответы API.
+Этот небольшой Worker выносит запросы к Tavily с Android-телефона на серверную сторону. Автоматическое развёртывание выполняется только при наличии всех четырёх GitHub Actions secrets. Ключ Tavily хранится только в Cloudflare Worker Secrets и не попадает в APK или ответы API.
 
 ## Требуемые секреты
 
