@@ -2,9 +2,11 @@
   "name": "zhorik-tavily-proxy",
   "private": true,
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "check": "wrangler deploy --dry-run"
   },
   "devDependencies": {
+    "typescript": "^5.7.3",
     "wrangler": "^4.0.0"
   }
 }
