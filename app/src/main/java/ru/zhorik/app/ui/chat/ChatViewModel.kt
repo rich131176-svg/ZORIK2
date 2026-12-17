@@ -39,6 +39,7 @@ import ru.zhorik.app.memory.ROLE_ASSISTANT
 import ru.zhorik.app.memory.ROLE_USER
 import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.search.TavilySearch
+import ru.zhorik.app.search.ProxyConfig
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.BargeInAudioProbe
@@ -51,6 +52,8 @@ import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
 import ru.zhorik.app.tts.VoiceTimings
 import ru.zhorik.app.ui.settings.TAVILY_KEY_NAME
+import ru.zhorik.app.ui.settings.TAVILY_PROXY_URL_NAME
+import ru.zhorik.app.ui.settings.TAVILY_PROXY_TOKEN_NAME
 import ru.zhorik.app.ui.settings.VoiceUiState
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
@@ -76,7 +79,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val gigaChat = GigaChatProvider(
         keyProvider = { secrets.load(KEY_NAME) },
         socketFactoryProvider = { GigaChatTls.socketFactory(app) },
-        webSearch = TavilySearch { secrets.load(TAVILY_KEY_NAME) },
+        webSearch = TavilySearch(
+            keyProvider = { secrets.load(TAVILY_KEY_NAME) },
+            proxyConfigProvider = {
+                val url = secrets.load(TAVILY_PROXY_URL_NAME).orEmpty()
+                val token = secrets.load(TAVILY_PROXY_TOKEN_NAME).orEmpty()
+                if (url.isBlank() && token.isBlank()) null else ProxyConfig(url, token)
+            },
+        ),
     )
     private val provider: AiProvider = gigaChat
     private val phone = PhoneActions(app)
