@@ -208,8 +208,8 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
                 }
                 if (remote is SearchResult.Success) remote
                 else SearchResult.Failure(
-                    "REST Tavily вернул 403: \${direct.message}. Диагностика GET /usage: $usageDiagnostic. " +
-                        "Резервный MCP: \${(remote as? SearchResult.Failure)?.message.orEmpty()}"
+                    "REST Tavily вернул 403: ${direct.message}. Диагностика GET /usage: $usageDiagnostic. " +
+                        "Резервный MCP: ${(remote as? SearchResult.Failure)?.message.orEmpty()}"
                 )
             } else {
                 direct
