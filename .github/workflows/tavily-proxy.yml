@@ -1,0 +1,28 @@
+name: Tavily proxy validation
+on:
+  pull_request:
+    branches: [stage-5-search]
+    paths:
+      - 'infra/tavily-proxy/**'
+      - '.github/workflows/tavily-proxy.yml'
+  push:
+    branches: [stage-5-cloudflare-proxy]
+    paths:
+      - 'infra/tavily-proxy/**'
+      - '.github/workflows/tavily-proxy.yml'
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/tavily-proxy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: infra/tavily-proxy/package-lock.json
+      - run: npm install
+      - run: npx tsc --noEmit
+      - run: npx wrangler deploy --dry-run
