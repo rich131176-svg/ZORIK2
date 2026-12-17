@@ -49,9 +49,12 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
             connection.doOutput = true
+            // Match the successful Tavily Python SDK request headers.
+            // requests.Session defaults include a requests User-Agent and Accept: */*.
             connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "*/*")
+            connection.setRequestProperty("User-Agent", "python-requests/2.32.3")
             connection.setRequestProperty("Authorization", "Bearer $key")
-            // Match Tavily SDK client identification used by the successful Playground request.
             connection.setRequestProperty("X-Client-Source", "tavily-python")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
