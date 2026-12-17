@@ -422,7 +422,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         val safePreview = rawBody
             .replace(key, "[секрет скрыт]")
             .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [секрет скрыт]")
-            .replace(Regex("(?i)(\\"?api_key\\"?\\s*[:=]\\s*\\"?)[^\\",&}\\s]+"), "$1[секрет скрыт]")
+            .replace(Regex("""(?i)("?api_key"?\s*[:=]\s*"?)[^",&}\s]+"""), "$1[секрет скрыт]")
             .replace(Regex("[\\r\\n\\t]+"), " ")
             .trim()
             .take(200)
@@ -432,7 +432,7 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             "X-Cache" to xCache,
             "Via" to via,
             "CF-Ray" to cfRay,
-            "X-Amz-Cf-Id" to cfId,
+            "X-Amz-Cf-Id" to requestId,
         ).mapNotNull { (name, value) ->
             value?.takeIf { it.isNotBlank() }?.let { "$name=$it" }
         }.joinToString("; ")
