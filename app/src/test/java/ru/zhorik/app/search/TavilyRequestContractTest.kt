@@ -52,4 +52,26 @@ class TavilyRequestContractTest {
         assertFalse(request.keyless)
     }
 
+    @Test
+    fun legacyDevKeyFallbackMovesKeyIntoBodyOnlyWhenRequested() {
+        val request = buildTavilySearchRequest(
+            "tvly-dev-test-secret",
+            "test query",
+            legacyBodyAuth = true,
+        )
+        val body = JSONObject(request.body)
+        assertEquals(null, request.authorization)
+        assertFalse(request.keyless)
+        assertTrue(request.legacyBodyAuth)
+        assertEquals("tvly-dev-test-secret", body.getString("api_key"))
+    }
+
+    @Test
+    fun normalAuthenticatedRequestNeverPutsKeyInBody() {
+        val request = buildTavilySearchRequest("tvly-dev-test-secret", "test query")
+        assertEquals("Bearer tvly-dev-test-secret", request.authorization)
+        assertFalse(request.legacyBodyAuth)
+        assertFalse(JSONObject(request.body).has("api_key"))
+    }
+
 }
