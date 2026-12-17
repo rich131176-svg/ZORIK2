@@ -30,4 +30,12 @@ class TavilyRequestContractTest {
         assertTrue(request.authorization.startsWith("Bearer "))
         assertFalse(request.body.contains("Authorization"))
     }
+    @Test
+    fun jsonEscapesQueryWithoutLeakingCredentials() {
+        val request = buildTavilySearchRequest("tvly-private", "quotes: \"hello\" and path \\ test")
+        val body = JSONObject(request.body)
+        assertEquals("quotes: \"hello\" and path \\ test", body.getString("query"))
+        assertFalse(request.body.contains("tvly-private"))
+    }
+
 }
