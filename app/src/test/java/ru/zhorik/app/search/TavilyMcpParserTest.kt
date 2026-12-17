@@ -43,7 +43,6 @@ class TavilyMcpParserTest {
         assertEquals(1, hits.size)
         assertEquals("Example", hits[0].title)
     }
-}
 
     @Test
     fun parsesOfficialFormattedMcpResults() {
@@ -61,3 +60,4 @@ Content: Second snippet."""
         assertEquals("First result", hits[0].title)
         assertEquals("https://example.com/two", hits[1].url)
     }
+}
