@@ -27,7 +27,7 @@ class TavilyRequestContractTest {
     @Test
     fun keepsBearerHeaderSeparateFromBody() {
         val request = buildTavilySearchRequest("tvly-test-secret", "test query")
-        assertTrue(request.authorization.startsWith("Bearer "))
+        assertTrue(request.authorization?.startsWith("Bearer ") == true)
         assertFalse(request.body.contains("Authorization"))
     }
     @Test
