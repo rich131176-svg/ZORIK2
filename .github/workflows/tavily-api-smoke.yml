@@ -1,0 +1,55 @@
+name: Tavily API smoke test
+on:
+  push:
+    branches:
+      - stage-5-search
+    paths:
+      - 'app/src/main/java/ru/zhorik/app/search/**'
+      - 'app/src/test/java/ru/zhorik/app/search/**'
+      - '.github/workflows/tavily-api-smoke.yml'
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tavily-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      TAVILY_API_KEY: \${{ secrets.TAVILY_API_KEY }}
+    steps:
+      - name: Check Tavily Search API from GitHub runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tavily"
+          BODY="$RUNNER_TEMP/tavily/body.json"
+          HEADERS="$RUNNER_TEMP/tavily/headers.txt"
+          AUTH_ARGS=()
+          if [[ -n "$TAVILY_API_KEY" ]]; then
+            echo "Mode: authenticated (secret value is never printed)"
+            AUTH_ARGS=(-H "Authorization: Bearer $TAVILY_API_KEY")
+          else
+            echo "Mode: official keyless smoke test (TAVILY_API_KEY secret is not configured)"
+            AUTH_ARGS=(-H "X-Tavily-Access-Mode: keyless")
+          fi
+          STATUS="$(curl --silent --show-error \
+            --connect-timeout 15 --max-time 45 \
+            -D "$HEADERS" -o "$BODY" -w '%{http_code}' \
+            -X POST 'https://api.tavily.com/search' \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json' \
+            -H 'User-Agent: Zhorik-CI/1.0' \
+            "\${AUTH_ARGS[@]}" \
+            --data '{"query":"OpenAI official website","search_depth":"basic","max_results":1}')"
+          echo "Tavily HTTP status: $STATUS"
+          grep -iE '^(HTTP/|server:|content-type:|x-cache:|via:|x-amz-cf-id:|cf-ray:)' "$HEADERS" || true
+          if [[ "$STATUS" != "200" ]]; then
+            echo "::error::Tavily Search API smoke test failed with HTTP $STATUS"
+            head -c 500 "$BODY" | sed -E 's/(tvly-[A-Za-z0-9_-]+)/[API KEY REDACTED]/g'
+            echo
+            exit 1
+          fi
+          jq -e '.results | type == "array" and length > 0' "$BODY" >/dev/null
+          echo "PASS: Tavily returned at least one search result."
