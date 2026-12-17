@@ -28,7 +28,7 @@ internal fun isCloudFrontErrorPage(rawBody: String): Boolean =
             rawBody.contains("403 ERROR", ignoreCase = true))
 
 internal fun extractCloudFrontRequestId(rawBody: String): String? =
-    Regex("""(?i)Request ID:\\s*([A-Za-z0-9_+/=-]+)""")
+    Regex("""(?i)Request ID:\s*([A-Za-z0-9_+/=-]+)""")
         .find(rawBody)?.groupValues?.getOrNull(1)
 
 internal fun extractTavilyErrorReason(rawBody: String): String {
