@@ -10,6 +10,8 @@ import javax.net.ssl.HttpsURLConnection
 
 data class SearchHit(val title: String, val url: String, val published: String, val text: String)
 
+private const val MAX_PAGE_CHARS = 2_500
+
 sealed interface SearchResult {
     data class Success(val hits: List<SearchHit>) : SearchResult
     data class Failure(val message: String) : SearchResult
@@ -370,7 +372,6 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
         const val MCP_URL = "https://mcp.tavily.com/mcp/"
         const val MCP_PROTOCOL_VERSION = "2025-03-26"
         const val MAX_RESULTS = 4
-        const val MAX_PAGE_CHARS = 2_500
         const val MAX_ERROR_CHARS = 300
         const val MAX_RESPONSE_BYTES = 1_048_576
         const val CONNECT_TIMEOUT_MS = 15_000
