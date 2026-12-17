@@ -161,7 +161,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // Команды телефона выполняются на месте, без обращения к ИИ.
                 val callCommand = PhoneCommandParser.parse(clean) as? ru.zhorik.app.device.PhoneCommand.Call
                 if (callCommand != null) {
-                    val resolved = phone.resolveCall(callCommand.name)
+                    // Чтение телефонной книги через ContentResolver не должно блокировать UI-поток.
+                    val resolved = withContext(Dispatchers.IO) { phone.resolveCall(callCommand.name) }
                     val target = resolved.first
                     val error = resolved.second
                     if (target != null) {
