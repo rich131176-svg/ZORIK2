@@ -228,8 +228,13 @@ class GigaChatProvider(
             .put("model", MODEL)
             .put("messages", messages)
             .put("stream", false)
-        if (offerSearch) {
-            request.put("function_call", "auto").put("functions", JSONArray().put(searchFunction()))
+        if (webSearch != null) {
+            // Описание функции и functions_state_id остаются в контексте после её вызова.
+            // После лимита поисков запрещаем новые вызовы, но сохраняем описание инструмента
+            // для корректного продолжения истории с assistant.function_call + role=function.
+            request
+                .put("function_call", if (offerSearch) "auto" else "none")
+                .put("functions", JSONArray().put(searchFunction()))
         }
         return post(
             url = CHAT_URL,
