@@ -35,7 +35,6 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           COMMENT_BODY: ${{ github.event.comment.body }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
             echo "::error::Repository Actions secret DEEPSEEK_API_KEY is missing."
@@ -60,8 +59,9 @@ jobs:
           request against the default branch using the GitHub CLI (gh). Include a
           concise summary, tests run, and any remaining risks in the PR description.
           Do not print, expose, or write any API keys or secrets to files or logs.
-
-          USER TASK:
           EOF
           )
-          printf '%s\n\n%s\n' "$PROMPT" "$TASK" | opencode run --auto --model deepseek/deepseek-v4.1-flash
+          opencode run --auto --model deepseek/deepseek-v4.1-flash "$PROMPT
+
+          USER TASK:
+          $TASK"
