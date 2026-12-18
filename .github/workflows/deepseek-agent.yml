@@ -37,7 +37,7 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body || '' }}
         run: |
           set -euo pipefail
-          first_line="${COMMENT_BODY%%$'\n'*}"
+          first_line="${COMMENT_BODY%%$'\\n'*}"
           case "$first_line" in
             "/jorik-test"|"/jorik-test "*)
               echo "command=test" >> "$GITHUB_OUTPUT"
@@ -62,10 +62,10 @@ jobs:
             exit 1
           fi
 
-          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \
-            https://api.groq.com/openai/v1/chat/completions \
-            -H "Authorization: Bearer ${GROQ_API_KEY}" \
-            -H "Content-Type: application/json" \
+          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \\
+            https://api.groq.com/openai/v1/chat/completions \\
+            -H "Authorization: Bearer ${GROQ_API_KEY}" \\
+            -H "Content-Type: application/json" \\
             --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply briefly with OK."}],"max_tokens":64,"temperature":0}')
 
           if [[ "$status" != "200" ]]; then
@@ -112,6 +112,7 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         shell: bash
         run: |
           set -euo pipefail
@@ -131,10 +132,17 @@ jobs:
           Inspect only relevant files before acting. Keep context and output concise.
           Work only on a new branch named agent/<short-task-slug>.
           Never commit or push to the default branch. Never merge a pull request.
+          Respect the user's exact file and path requirements. If the user names a file,
+          edit that exact file; do not substitute a different file or move the requested
+          change into documentation or another location. Do not modify unrelated files.
+          Before committing, inspect the complete diff and verify every requested
+          acceptance criterion. If the requested scope cannot be met safely, stop and
+          report the exact reason instead of making a nearby substitute change.
           Make the smallest safe change and run only relevant checks.
           If tools are unavailable, a rate limit is hit, or the task cannot be verified,
           stop and report the exact reason. Do not invent tool names.
-          If successful, commit the branch, push it, and open a PR against the default branch.
+          Commit the completed changes on the agent branch. The workflow will validate,
+          push the branch, and create the pull request. Do not merge anything.
           Never expose credentials or secrets.
           EOF
           )
@@ -142,3 +150,43 @@ jobs:
 
           USER TASK:
           $task"
+
+      - name: Validate agent branch and create pull request
+        if: steps.command.outputs.command == 'task'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="$(git branch --show-current)"
+          if [[ ! "$branch" =~ ^agent/[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::Coding agent must finish on agent/<short-task-slug>; current branch is '$branch'."
+            exit 1
+          fi
+          if [[ "$branch" == "$DEFAULT_BRANCH" ]]; then
+            echo "::error::Refusing to publish coding-agent changes from the default branch."
+            exit 1
+          fi
+
+          git fetch origin "$DEFAULT_BRANCH"
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "::error::Coding agent left uncommitted changes. Refusing to publish an incomplete task."
+            git status --short
+            exit 1
+          fi
+          if [[ -z "$(git rev-list "origin/$DEFAULT_BRANCH..HEAD")" ]]; then
+            echo "::error::Agent branch contains no commits ahead of the default branch."
+            exit 1
+          fi
+          git diff --check "origin/$DEFAULT_BRANCH...HEAD"
+
+          git push --set-upstream origin "$branch"
+          existing_pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "$existing_pr" ]]; then
+            echo "Pull request already exists: $existing_pr"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \\
+              --title "$(git log -1 --pretty=%s)" \\
+              --body "Created by the Жорик coding-agent workflow. Please review the diff and run results before merging. Automatic merging is disabled."
+          fi
