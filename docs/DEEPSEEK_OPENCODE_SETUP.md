@@ -10,7 +10,7 @@ Create a personal GitHub Codespaces secret with this exact name:
 
 Give it access to `rich131176-svg/ZORIK2`. Paste the API key only into GitHub's secret-value field. Never put it in a source file, commit, terminal command, screenshot, or chat.
 
-If the secret was added while a Codespace was already running, stop that Codespace and start it again. GitHub documents that newly added Codespaces secrets become available to an existing Codespace after it is stopped and restarted.
+If the secret was added while a Codespace was already running, stop that Codespace and start it again.
 
 ## 2. Verify the secret without displaying it
 
@@ -20,7 +20,7 @@ In the Codespaces terminal run:
 if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
   echo "DEEPSEEK_API_KEY is available"
 else
-  echo "DEEPSEEK_API_KEY is missing: check the secret name, repository access, then stop and restart this Codespace"
+  echo "DEEPSEEK_API_KEY is missing: check the secret name and repository access, then stop and restart this Codespace"
 fi
 ```
 
@@ -28,10 +28,10 @@ Do not run `echo "$DEEPSEEK_API_KEY"`: that would print the secret.
 
 ## 3. Install and start OpenCode
 
-In the Codespaces terminal:
+Install the current OpenCode CLI (v2):
 
 ```bash
-curl -fsSL https://opencode.ai/install | bash
+curl -fsSL https://opencode.ai/v2/install | bash
 ```
 
 Then start it from the repository root:
@@ -40,9 +40,9 @@ Then start it from the repository root:
 opencode
 ```
 
-The root `opencode.json` selects `deepseek/deepseek-v4.1-flash` from OpenCode's provider catalog and declares `DEEPSEEK_API_KEY` as the provider credential environment variable. DeepSeek's direct API model name is `deepseek-flash`; OpenCode uses its own catalog model ID. The key itself remains in the Codespaces secret store.
+The root `opencode.json` declares `DEEPSEEK_API_KEY` as the DeepSeek provider credential environment variable. The actual key remains in the Codespaces secret store. The model is intentionally not pinned in the config: choose an available DeepSeek model from OpenCode's live catalog with `/models`.
 
-If OpenCode asks for a provider login despite the environment variable being present, use `/connect`, choose **DeepSeek**, and follow its credential prompt. Then use `/models` to select `deepseek/deepseek-v4.1-flash`.
+If DeepSeek is not already connected, use `/connect`, choose **DeepSeek**, and follow the credential prompt. Do not paste the key into chat or Git.
 
 ## 4. First safe task
 
