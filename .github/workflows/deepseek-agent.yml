@@ -2,7 +2,7 @@ name: Groq free-tier coding agent
 
 on:
   push:
-    branches: [setup/groq-free-agent, fix/jorik-command-routing]
+    branches: [setup/groq-free-agent]
   issue_comment:
     types: [created]
   pull_request:
