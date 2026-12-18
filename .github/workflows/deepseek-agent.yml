@@ -1,8 +1,12 @@
-name: Free Gemini coding agent
+name: Groq free-tier coding agent
 
 on:
+  push:
+    branches: [setup/groq-free-agent]
   issue_comment:
     types: [created]
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: write
@@ -10,58 +14,111 @@ permissions:
   issues: write
 
 jobs:
-  gemini:
+  groq:
     if: >-
-      github.event.comment.user.login == github.repository_owner &&
-      startsWith(github.event.comment.body, '/jorik ')
+      github.event_name == 'pull_request' || github.event_name == 'push' ||
+      (github.event.comment.user.login == github.repository_owner &&
+       (startsWith(github.event.comment.body, '/jorik ') ||
+        startsWith(github.event.comment.body, '/jorik-test ')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check out the default branch
+      - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install OpenCode
-        run: npm install --global @opencode/cli
-
-      - name: Run Gemini on the requested task
+      - name: Verify Groq API (low-token smoke test)
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || startsWith(github.event.comment.body, '/jorik-test ')
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${GROQ_API_KEY:-}" ]]; then
+            echo "::error::Repository Actions secret GROQ_API_KEY is missing."
+            exit 1
+          fi
+
+          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \
+            https://api.groq.com/openai/v1/chat/completions \
+            -H "Authorization: Bearer ${GROQ_API_KEY}" \
+            -H "Content-Type: application/json" \
+            --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply briefly with OK."}],"max_tokens":64,"temperature":0}')
+
+          if [[ "$status" != "200" ]]; then
+            echo "::error::Groq API returned HTTP $status"
+            jq -r '.error.message // .message // "No error message in response"' /tmp/groq-response.json 2>/dev/null || echo "Groq returned a non-JSON error response."
+            exit 1
+          fi
+
+          # GPT-OSS may spend a very small token budget on reasoning and return
+          # an empty content string. For this connectivity check, validate the
+          # OpenAI-compatible response envelope instead of exact generated text.
+          if ! jq -e '
+            (.choices | type == "array" and length > 0) and
+            (.choices[0].message | type == "object") and
+            (.choices[0].finish_reason | type == "string")
+          ' /tmp/groq-response.json >/dev/null; then
+            echo "::error::Groq returned HTTP 200 but the response structure was invalid."
+            jq -c '{error, id, model, choices}' /tmp/groq-response.json 2>/dev/null | cut -c1-1000 || true
+            exit 1
+          fi
+
+          echo "Groq API smoke test passed for openai/gpt-oss-120b (HTTP 200, valid chat-completions response)."
+
+      - name: Verify OpenCode with Groq (read-only)
+        if: github.event_name == 'push'
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global @opencode/cli
+          output=$(opencode run --standalone --model groq/openai/gpt-oss-120b "Reply with exactly: OPENCODE_GROQ_OK" 2>&1) || {
+            printf '%s\\n' "$output"
+            echo "::error::OpenCode could not complete a request through Groq."
+            exit 1
+          }
+          printf '%s\\n' "$output"
+          if ! grep -q "OPENCODE_GROQ_OK" <<< "$output"; then
+            echo "::error::OpenCode returned without the expected confirmation."
+            exit 1
+          fi
+          echo "OpenCode successfully completed a read-only Groq provider test."
+
+      - name: Run OpenCode coding task
+        if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/jorik ')
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+        shell: bash
         run: |
-          if [ -z "${GEMINI_API_KEY:-}" ]; then
-            echo "::error::Repository Actions secret GEMINI_API_KEY is missing."
+          set -euo pipefail
+          if [[ -z "${GROQ_API_KEY:-}" ]]; then
+            echo "::error::Repository Actions secret GROQ_API_KEY is missing."
             exit 1
           fi
-
-          TASK="${COMMENT_BODY#/jorik }"
-          if [ -z "$TASK" ]; then
-            echo "::error::No task text was provided after /jorik."
+          task="${COMMENT_BODY#/jorik }"
+          if [[ -z "$task" ]]; then
+            echo "::error::No task text was provided."
             exit 1
           fi
-
-          PROMPT=$(cat <<'EOF'
-          You are the coding agent for the Android project in this repository.
-          Implement the user's task below. First inspect the repository and current
-          state. Work only on a new branch named agent/<short-task-slug>.
-          Never commit or push to the default branch. Do not merge any pull request.
-          Make the smallest safe change, run relevant tests/build checks, and inspect
-          your own diff. If implementation is unsafe, ambiguous, or cannot be verified,
-          stop and report why instead of guessing.
-          If changes are successful, commit them, push the branch, and open a pull
-          request against the default branch using the GitHub CLI (gh). Include a
-          concise summary, tests run, and any remaining risks in the PR description.
-          Do not print, expose, or write any API keys or secrets to files or logs.
+          npm install --global @opencode/cli
+          prompt=$(cat <<'EOF'
+          You are the coding agent for this Android repository.
+          Inspect only relevant files before acting. Keep context and output concise.
+          Work only on a new branch named agent/<short-task-slug>.
+          Never commit or push to the default branch. Never merge a pull request.
+          Make the smallest safe change and run only relevant checks.
+          If tools are unavailable, a rate limit is hit, or the task cannot be verified,
+          stop and report the exact reason. Do not invent tool names.
+          If successful, commit the branch, push it, and open a PR against the default branch.
+          Never expose credentials or secrets.
           EOF
           )
-          opencode run --standalone --auto --model gemini-openai/gemini-3.8-flash "$PROMPT
+          opencode run --standalone --auto --model groq/openai/gpt-oss-120b "$prompt
 
           USER TASK:
-          $TASK"
+          $task"
