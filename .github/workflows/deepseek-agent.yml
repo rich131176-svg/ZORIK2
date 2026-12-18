@@ -1,4 +1,4 @@
-name: Free Gemini coding agent
+name: Groq free-tier coding agent
 
 on:
   issue_comment:
@@ -10,10 +10,11 @@ permissions:
   issues: write
 
 jobs:
-  gemini:
+  groq:
     if: >-
       github.event.comment.user.login == github.repository_owner &&
-      startsWith(github.event.comment.body, '/jorik ')
+      (startsWith(github.event.comment.body, '/jorik ') ||
+       startsWith(github.event.comment.body, '/jorik-test '))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,38 +31,55 @@ jobs:
       - name: Install OpenCode
         run: npm install --global @opencode/cli
 
-      - name: Run Gemini on the requested task
+      - name: Run OpenCode with Groq
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
-          if [ -z "${GEMINI_API_KEY:-}" ]; then
-            echo "::error::Repository Actions secret GEMINI_API_KEY is missing."
+          if [ -z "${GROQ_API_KEY:-}" ]; then
+            echo "::error::Repository Actions secret GROQ_API_KEY is missing."
             exit 1
           fi
 
-          TASK="${COMMENT_BODY#/jorik }"
+          if [[ "$COMMENT_BODY" == /jorik-test\ * ]]; then
+            MODE="test"
+            TASK="${COMMENT_BODY#/jorik-test }"
+          else
+            MODE="task"
+            TASK="${COMMENT_BODY#/jorik }"
+          fi
           if [ -z "$TASK" ]; then
-            echo "::error::No task text was provided after /jorik."
+            echo "::error::No task text was provided."
             exit 1
           fi
 
-          PROMPT=$(cat <<'EOF'
+          if [ "$MODE" = "test" ]; then
+            PROMPT=$(cat <<'EOF'
+          You are performing a READ-ONLY integration diagnostic for this repository.
+          Do not edit files, create branches, commit, push, or open pull requests.
+          Confirm that the Groq model responds to a simple coding-related prompt.
+          Return a short report and any exact API error. Never reveal credentials.
+          EOF
+            )
+          else
+            PROMPT=$(cat <<'EOF'
           You are the coding agent for the Android project in this repository.
-          Implement the user's task below. First inspect the repository and current
-          state. Work only on a new branch named agent/<short-task-slug>.
+          Inspect the repository and current state before changing anything.
+          Work only on a new branch named agent/<short-task-slug>.
           Never commit or push to the default branch. Do not merge any pull request.
           Make the smallest safe change, run relevant tests/build checks, and inspect
           your own diff. If implementation is unsafe, ambiguous, or cannot be verified,
           stop and report why instead of guessing.
           If changes are successful, commit them, push the branch, and open a pull
           request against the default branch using the GitHub CLI (gh). Include a
-          concise summary, tests run, and any remaining risks in the PR description.
+          concise summary, tests run, and remaining risks in the PR description.
           Do not print, expose, or write any API keys or secrets to files or logs.
           EOF
-          )
-          opencode run --standalone --auto --model gemini-openai/gemini-3.8-flash "$PROMPT
+            )
+          fi
+
+          opencode run --standalone --auto --model groq/openai-gpt-oss-120b "$PROMPT
 
           USER TASK:
           $TASK"
