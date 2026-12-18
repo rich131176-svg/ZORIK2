@@ -1,0 +1,67 @@
+name: DeepSeek coding agent
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  deepseek:
+    if: >-
+      github.event.comment.user.login == github.repository_owner &&
+      startsWith(github.event.comment.body, '/jorik ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install OpenCode
+        run: npm install --global @opencode/cli
+
+      - name: Run DeepSeek on the requested task
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
+            echo "::error::Repository Actions secret DEEPSEEK_API_KEY is missing."
+            exit 1
+          fi
+
+          TASK="${COMMENT_BODY#/jorik }"
+          if [ -z "$TASK" ]; then
+            echo "::error::No task text was provided after /jorik."
+            exit 1
+          fi
+
+          PROMPT=$(cat <<'EOF'
+          You are the coding agent for the Android project in this repository.
+          Implement the user's task below. First inspect the repository and current
+          state. Work only on a new branch named agent/<short-task-slug>.
+          Never commit or push to the default branch. Do not merge any pull request.
+          Make the smallest safe change, run relevant tests/build checks, and inspect
+          your own diff. If implementation is unsafe, ambiguous, or cannot be verified,
+          stop and report why instead of guessing.
+          If changes are successful, commit them, push the branch, and open a pull
+          request against the default branch using the GitHub CLI (gh). Include a
+          concise summary, tests run, and any remaining risks in the PR description.
+          Do not print, expose, or write any API keys or secrets to files or logs.
+          EOF
+          )
+          opencode run --standalone --auto --model deepseek/deepseek-v4.1-flash "$PROMPT
+
+          USER TASK:
+          $TASK"
