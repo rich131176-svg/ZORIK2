@@ -148,13 +148,12 @@ class GigaChatProvider(
         return array
     }
 
-    private fun withNotes(text: String, sources: Set<String>, problem: String?): String {
+    private fun withNotes(text: String, sources: Map<String, String>, problem: String?): String {
         var result = text
         if (problem != null) result += "\n\nПоиск не сработал: $problem."
         if (sources.isNotEmpty()) {
             val sourceList = sources.entries.mapIndexed { index, entry ->
-                "[${index + 1}] [${entry.value.replace("]", "\\]")}] (${entry.key})"
-                    .replace("] (", "](")
+                "[${index + 1}] [${entry.value}] (${entry.key})".replace("] (", "](")
             }
             result += "\n\n$SOURCES_TITLE\n" + sourceList.joinToString("\n")
         }
