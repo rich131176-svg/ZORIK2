@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "groq/openai-gpt-oss-120b",
+  "model": "groq/openai/gpt-oss-120b",
   "providers": {
     "groq": {
       "name": "Groq Free Tier",
@@ -10,7 +10,7 @@
         "baseURL": "https://api.groq.com/openai/v1"
       },
       "models": {
-        "openai-gpt-oss-120b": {
+        "openai/gpt-oss-120b": {
           "name": "GPT-OSS 120B",
           "limit": {
             "context": 131072,
