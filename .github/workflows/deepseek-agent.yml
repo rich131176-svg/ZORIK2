@@ -31,61 +31,53 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install OpenCode
-        run: npm install --global @opencode/cli
-
-      - name: Run OpenCode with Groq
+      - name: Verify Groq API (read-only, low-token smoke test)
+        if: github.event_name == 'pull_request' || startsWith(github.event.comment.body, '/jorik-test ')
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          COMMENT_BODY: ${{ github.event.comment.body || '' }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ -z "${GROQ_API_KEY:-}" ]; then
             echo "::error::Repository Actions secret GROQ_API_KEY is missing."
             exit 1
           fi
 
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            MODE="test"
-            TASK="Run a minimal coding-related smoke test and report the model ID. Do not change files."
-          elif [[ "$COMMENT_BODY" == /jorik-test\ * ]]; then
-            MODE="test"
-            TASK="${COMMENT_BODY#/jorik-test }"
-          else
-            MODE="task"
-            TASK="${COMMENT_BODY#/jorik }"
+          RESPONSE=$(curl --silent --show-error --fail-with-body \
+            https://api.groq.com/openai/v1/chat/completions \
+            -H "Authorization: Bearer ${GROQ_API_KEY}" \
+            -H "Content-Type: application/json" \
+            --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply with exactly: GROQ_OK"}],"max_tokens":16,"temperature":0}')
+          echo "$RESPONSE" | jq -e '.choices[0].message.content | strings | test("GROQ_OK")' >/dev/null
+          echo "Groq API smoke test passed for openai/gpt-oss-120b."
+
+      - name: Run OpenCode coding task
+        if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/jorik ')
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          if [ -z "${GROQ_API_KEY:-}" ]; then
+            echo "::error::Repository Actions secret GROQ_API_KEY is missing."
+            exit 1
           fi
+          TASK="${COMMENT_BODY#/jorik }"
           if [ -z "$TASK" ]; then
             echo "::error::No task text was provided."
             exit 1
           fi
-
-          if [ "$MODE" = "test" ]; then
-            PROMPT=$(cat <<'EOF'
-          You are performing a READ-ONLY integration diagnostic for this repository.
-          Do not edit files, create branches, commit, push, or open pull requests.
-          Confirm that the Groq model responds to a simple coding-related prompt.
-          Return a short report and any exact API error. Never reveal credentials.
-          EOF
-            )
-          else
-            PROMPT=$(cat <<'EOF'
-          You are the coding agent for the Android project in this repository.
-          Inspect the repository and current state before changing anything.
+          npm install --global @opencode/cli
+          PROMPT=$(cat <<'EOF'
+          You are the coding agent for this Android repository.
+          Inspect only relevant files before acting. Keep context and output concise.
           Work only on a new branch named agent/<short-task-slug>.
-          Never commit or push to the default branch. Do not merge any pull request.
-          Make the smallest safe change, run relevant tests/build checks, and inspect
-          your own diff. If implementation is unsafe, ambiguous, or cannot be verified,
-          stop and report why instead of guessing.
-          If changes are successful, commit them, push the branch, and open a pull
-          request against the default branch using the GitHub CLI (gh). Include a
-          concise summary, tests run, and remaining risks in the PR description.
-          Do not print, expose, or write any API keys or secrets to files or logs.
+          Never commit or push to the default branch. Never merge a pull request.
+          Make the smallest safe change and run only relevant checks.
+          If tools are unavailable, a rate limit is hit, or the task cannot be verified,
+          stop and report the exact reason. Do not invent tool names.
+          If successful, commit the branch, push it, and open a PR against the default branch.
+          Never expose credentials or secrets.
           EOF
-            )
-          fi
-
+          )
           opencode run --standalone --auto --model groq/openai/gpt-oss-120b "$PROMPT
 
           USER TASK:
