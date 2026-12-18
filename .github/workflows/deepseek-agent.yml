@@ -40,11 +40,11 @@ jobs:
             exit 1
           fi
 
-          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \
-            https://api.groq.com/openai/v1/chat/completions \
-            -H "Authorization: Bearer ${GROQ_API_KEY}" \
-            -H "Content-Type: application/json" \
-            --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply with exactly: GROQ_OK"}],"max_tokens":16,"temperature":0}')
+          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \\
+            https://api.groq.com/openai/v1/chat/completions \\
+            -H "Authorization: Bearer ${GROQ_API_KEY}" \\
+            -H "Content-Type: application/json" \\
+            --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply briefly with OK."}],"max_tokens":64,"temperature":0}')
 
           if [[ "$status" != "200" ]]; then
             echo "::error::Groq API returned HTTP $status"
@@ -52,12 +52,20 @@ jobs:
             exit 1
           fi
 
-          if ! jq -e '.choices[0].message.content | strings | test("GROQ_OK")' /tmp/groq-response.json >/dev/null; then
-            echo "::error::Groq returned HTTP 200 but the smoke-test response did not match."
-            jq -r '.choices[0].message.content // "No response content"' /tmp/groq-response.json 2>/dev/null || true
+          # GPT-OSS may spend a very small token budget on reasoning and return
+          # an empty content string. For this connectivity check, validate the
+          # OpenAI-compatible response envelope instead of exact generated text.
+          if ! jq -e '
+            (.choices | type == "array" and length > 0) and
+            (.choices[0].message | type == "object") and
+            (.choices[0].finish_reason | type == "string")
+          ' /tmp/groq-response.json >/dev/null; then
+            echo "::error::Groq returned HTTP 200 but the response structure was invalid."
+            jq -c '{error, id, model, choices}' /tmp/groq-response.json 2>/dev/null | cut -c1-1000 || true
             exit 1
           fi
-          echo "Groq API smoke test passed for openai/gpt-oss-120b."
+
+          echo "Groq API smoke test passed for openai/gpt-oss-120b (HTTP 200, valid chat-completions response)."
 
       - name: Run OpenCode coding task
         if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/jorik ')
