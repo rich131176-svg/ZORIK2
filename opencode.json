@@ -1,8 +1,18 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "deepseek": {
-      "env": ["DEEPSEEK_API_KEY"]
+    "gemini-openai": {
+      "name": "Google Gemini API (OpenAI-compatible)",
+      "env": ["GEMINI_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://generativelanguage.googleapis.com/v1beta/openai/"
+      },
+      "models": {
+        "gemini-3.8-flash": {
+          "name": "Gemini 3.8 Flash"
+        }
+      }
     }
   }
 }
