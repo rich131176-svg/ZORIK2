@@ -41,12 +41,58 @@ jobs:
             exit 1
           fi
 
-          RESPONSE=$(curl --silent --show-error --fail-with-body \
+          HTTP_RESPONSE=$(curl --silent --show-error \
+            --write-out '\nHTTP_STATUS:%{http_code}' \
             https://api.groq.com/openai/v1/chat/completions \
             -H "Authorization: Bearer ${GROQ_API_KEY}" \
             -H "Content-Type: application/json" \
             --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply with exactly: GROQ_OK"}],"max_tokens":16,"temperature":0}')
-          echo "$RESPONSE" | jq -e '.choices[0].message.content | strings | test("GROQ_OK")' >/dev/null
+          HTTP_STATUS="${HTTP_RESPONSE##*HTTP_STATUS:}"
+          RESPONSE="${HTTP_RESPONSE%
+      - name: Run OpenCode coding task
+        if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/jorik ')
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          if [ -z "${GROQ_API_KEY:-}" ]; then
+            echo "::error::Repository Actions secret GROQ_API_KEY is missing."
+            exit 1
+          fi
+          TASK="${COMMENT_BODY#/jorik }"
+          if [ -z "$TASK" ]; then
+            echo "::error::No task text was provided."
+            exit 1
+          fi
+          npm install --global @opencode/cli
+          PROMPT=$(cat <<'EOF'
+          You are the coding agent for this Android repository.
+          Inspect only relevant files before acting. Keep context and output concise.
+          Work only on a new branch named agent/<short-task-slug>.
+          Never commit or push to the default branch. Never merge a pull request.
+          Make the smallest safe change and run only relevant checks.
+          If tools are unavailable, a rate limit is hit, or the task cannot be verified,
+          stop and report the exact reason. Do not invent tool names.
+          If successful, commit the branch, push it, and open a PR against the default branch.
+          Never expose credentials or secrets.
+          EOF
+          )
+          opencode run --standalone --auto --model groq/openai/gpt-oss-120b "$PROMPT
+
+          USER TASK:
+          $TASK"
+\n'HTTP_STATUS:*}"
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "::error::Groq API returned HTTP $HTTP_STATUS"
+            echo "$RESPONSE" | jq -r '.error.message // .message // "No error message in response"' 2>/dev/null || echo "Groq returned a non-JSON error response."
+            exit 1
+          fi
+          if ! echo "$RESPONSE" | jq -e '.choices[0].message.content | strings | test("GROQ_OK")' >/dev/null; then
+            echo "::error::Groq returned HTTP 200 but the smoke-test response did not match."
+            echo "$RESPONSE" | jq -r '.choices[0].message.content // .error.message // "No response content"' 2>/dev/null || true
+            exit 1
+          fi
           echo "Groq API smoke test passed for openai/gpt-oss-120b."
 
       - name: Run OpenCode coding task
