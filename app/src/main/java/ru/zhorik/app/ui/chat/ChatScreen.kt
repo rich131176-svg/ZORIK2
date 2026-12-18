@@ -194,7 +194,7 @@ private fun Bubble(message: MessageEntity) {
 
 
 private fun String.toClickableLinks() = buildAnnotatedString {
-    val markdownLink = Regex("""\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)""")
+    val markdownLink = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
     var cursor = 0
     markdownLink.findAll(this@toClickableLinks).forEach { match ->
         append(this@toClickableLinks.substring(cursor, match.range.first))
