@@ -106,6 +106,25 @@ jobs:
           fi
           echo "OpenCode successfully completed a read-only Groq provider test."
 
+      - name: Prepare isolated agent branch
+        if: steps.command.outputs.command == 'task'
+        id: agent_branch
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          task="${COMMENT_BODY#/jorik}"
+          task="${task# }"
+          slug="$(printf '%s' "$task" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
+          if [[ -z "$slug" ]]; then
+            slug="task"
+          fi
+          branch="agent/${slug}-${GITHUB_RUN_ID}"
+          git switch -c "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "Prepared isolated coding branch: $branch"
+
       - name: Run OpenCode coding task
         if: steps.command.outputs.command == 'task'
         env:
@@ -130,8 +149,8 @@ jobs:
           prompt=$(cat <<'EOF'
           You are the coding agent for this Android repository.
           Inspect only relevant files before acting. Keep context and output concise.
-          Work only on a new branch named agent/<short-task-slug>.
-          Never commit or push to the default branch. Never merge a pull request.
+          The workflow has already created and checked out your isolated agent/<short-task-slug> branch.
+          Stay on the current branch. Do not create or switch branches. Never push or merge a pull request.
           Respect the user's exact file and path requirements. If the user names a file,
           edit that exact file; do not substitute a different file or move the requested
           change into documentation or another location. Do not modify unrelated files.
@@ -141,7 +160,7 @@ jobs:
           Make the smallest safe change and run only relevant checks.
           If tools are unavailable, a rate limit is hit, or the task cannot be verified,
           stop and report the exact reason. Do not invent tool names.
-          Commit the completed changes on the agent branch. The workflow will validate,
+          Commit the completed changes on the current agent branch. The workflow will validate,
           push the branch, and create the pull request. Do not merge anything.
           Never expose credentials or secrets.
           EOF
