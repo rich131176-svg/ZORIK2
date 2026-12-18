@@ -37,7 +37,7 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body || '' }}
         run: |
           set -euo pipefail
-          first_line="${COMMENT_BODY%%$'\\n'*}"
+          first_line="${COMMENT_BODY%%$'\n'*}"
           case "$first_line" in
             "/jorik-test"|"/jorik-test "*)
               echo "command=test" >> "$GITHUB_OUTPUT"
@@ -62,10 +62,10 @@ jobs:
             exit 1
           fi
 
-          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \\
-            https://api.groq.com/openai/v1/chat/completions \\
-            -H "Authorization: Bearer ${GROQ_API_KEY}" \\
-            -H "Content-Type: application/json" \\
+          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \
+            https://api.groq.com/openai/v1/chat/completions \
+            -H "Authorization: Bearer ${GROQ_API_KEY}" \
+            -H "Content-Type: application/json" \
             --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply briefly with OK."}],"max_tokens":64,"temperature":0}')
 
           if [[ "$status" != "200" ]]; then
