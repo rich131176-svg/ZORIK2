@@ -79,7 +79,7 @@ jobs:
             )
           fi
 
-          opencode run --standalone --auto --model groq/openai-gpt-oss-120b "$PROMPT
+          opencode run --standalone --auto --model groq/openai/gpt-oss-120b "$PROMPT
 
           USER TASK:
           $TASK"
