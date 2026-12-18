@@ -37,7 +37,7 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body || '' }}
         run: |
           set -euo pipefail
-          first_line="${COMMENT_BODY%%$'\\n'*}"
+          first_line="${COMMENT_BODY%%$'\n'*}"
           case "$first_line" in
             "/jorik-test"|"/jorik-test "*)
               echo "command=test" >> "$GITHUB_OUTPUT"
@@ -62,10 +62,10 @@ jobs:
             exit 1
           fi
 
-          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \\
-            https://api.groq.com/openai/v1/chat/completions \\
-            -H "Authorization: Bearer ${GROQ_API_KEY}" \\
-            -H "Content-Type: application/json" \\
+          status=$(curl --silent --show-error --output /tmp/groq-response.json --write-out '%{http_code}' \
+            https://api.groq.com/openai/v1/chat/completions \
+            -H "Authorization: Bearer ${GROQ_API_KEY}" \
+            -H "Content-Type: application/json" \
             --data '{"model":"openai/gpt-oss-120b","messages":[{"role":"user","content":"Reply briefly with OK."}],"max_tokens":64,"temperature":0}')
 
           if [[ "$status" != "200" ]]; then
@@ -95,11 +95,11 @@ jobs:
           set -euo pipefail
           npm install --global @opencode/cli
           output=$(opencode run --standalone --model groq/openai/gpt-oss-120b "Reply with exactly: OPENCODE_GROQ_OK" 2>&1) || {
-            printf '%s\\n' "$output"
+            printf '%s\n' "$output"
             echo "::error::OpenCode could not complete a request through Groq."
             exit 1
           }
-          printf '%s\\n' "$output"
+          printf '%s\n' "$output"
           if ! grep -q "OPENCODE_GROQ_OK" <<< "$output"; then
             echo "::error::OpenCode returned without the expected confirmation."
             exit 1
@@ -186,7 +186,7 @@ jobs:
           if [[ -n "$existing_pr" ]]; then
             echo "Pull request already exists: $existing_pr"
           else
-            gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \\
-              --title "$(git log -1 --pretty=%s)" \\
+            gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
+              --title "$(git log -1 --pretty=%s)" \
               --body "Created by the Жорик coding-agent workflow. Please review the diff and run results before merging. Automatic merging is disabled."
           fi
