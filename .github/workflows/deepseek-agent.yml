@@ -18,7 +18,9 @@ jobs:
     if: >-
       github.event_name == 'pull_request' || github.event_name == 'push' ||
       (github.event.comment.user.login == github.repository_owner &&
-       (startsWith(github.event.comment.body, '/jorik ') ||
+       (github.event.comment.body == '/jorik' ||
+        github.event.comment.body == '/jorik-test' ||
+        startsWith(github.event.comment.body, '/jorik ') ||
         startsWith(github.event.comment.body, '/jorik-test ')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -28,8 +30,28 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Parse owner command
+        id: command
+        shell: bash
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
+        run: |
+          set -euo pipefail
+          first_line="${COMMENT_BODY%%$'\n'*}"
+          case "$first_line" in
+            "/jorik-test"|"/jorik-test "*)
+              echo "command=test" >> "$GITHUB_OUTPUT"
+              ;;
+            "/jorik"|"/jorik "*)
+              echo "command=task" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "command=none" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       - name: Verify Groq API (low-token smoke test)
-        if: github.event_name == 'pull_request' || github.event_name == 'push' || startsWith(github.event.comment.body, '/jorik-test ')
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || steps.command.outputs.command == 'test'
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         shell: bash
@@ -52,9 +74,6 @@ jobs:
             exit 1
           fi
 
-          # GPT-OSS may spend a very small token budget on reasoning and return
-          # an empty content string. For this connectivity check, validate the
-          # OpenAI-compatible response envelope instead of exact generated text.
           if ! jq -e '
             (.choices | type == "array" and length > 0) and
             (.choices[0].message | type == "object") and
@@ -68,7 +87,7 @@ jobs:
           echo "Groq API smoke test passed for openai/gpt-oss-120b (HTTP 200, valid chat-completions response)."
 
       - name: Verify OpenCode with Groq (read-only)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || steps.command.outputs.command == 'test'
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         shell: bash
@@ -88,7 +107,7 @@ jobs:
           echo "OpenCode successfully completed a read-only Groq provider test."
 
       - name: Run OpenCode coding task
-        if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/jorik ')
+        if: steps.command.outputs.command == 'task'
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -100,7 +119,8 @@ jobs:
             echo "::error::Repository Actions secret GROQ_API_KEY is missing."
             exit 1
           fi
-          task="${COMMENT_BODY#/jorik }"
+          task="${COMMENT_BODY#/jorik}"
+          task="${task# }"
           if [[ -z "$task" ]]; then
             echo "::error::No task text was provided."
             exit 1
