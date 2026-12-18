@@ -122,6 +122,8 @@ jobs:
           fi
           branch="agent/${slug}-${GITHUB_RUN_ID}"
           git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "Prepared isolated coding branch: $branch"
 
