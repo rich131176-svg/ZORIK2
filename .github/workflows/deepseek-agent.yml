@@ -67,6 +67,26 @@ jobs:
 
           echo "Groq API smoke test passed for openai/gpt-oss-120b (HTTP 200, valid chat-completions response)."
 
+      - name: Verify OpenCode with Groq (read-only)
+        if: github.event_name == 'push'
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global @opencode/cli
+          output=$(opencode run --standalone --model groq/openai/gpt-oss-120b "Reply with exactly: OPENCODE_GROQ_OK" 2>&1) || {
+            printf '%s\\n' "$output"
+            echo "::error::OpenCode could not complete a request through Groq."
+            exit 1
+          }
+          printf '%s\\n' "$output"
+          if ! grep -q "OPENCODE_GROQ_OK" <<< "$output"; then
+            echo "::error::OpenCode returned without the expected confirmation."
+            exit 1
+          fi
+          echo "OpenCode successfully completed a read-only Groq provider test."
+
       - name: Run OpenCode coding task
         if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/jorik ')
         env:
