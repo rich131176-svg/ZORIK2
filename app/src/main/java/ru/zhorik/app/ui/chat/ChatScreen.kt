@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -180,7 +182,30 @@ private fun Bubble(message: MessageEntity) {
             color = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
-            SelectionContainer { Text(message.text, modifier = Modifier.padding(12.dp)) }
+            SelectionContainer {
+                Text(
+                    text = remember(message.text) { message.text.toClickableLinks() },
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
         }
     }
+}
+
+
+private fun String.toClickableLinks() = buildAnnotatedString {
+    val markdownLink = Regex("""\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)""")
+    var cursor = 0
+    markdownLink.findAll(this@toClickableLinks).forEach { match ->
+        append(this@toClickableLinks.substring(cursor, match.range.first))
+        val label = match.groupValues[1]
+        val rawUrl = match.groupValues[2].trimEnd('.', ',', ';', ')', ']')
+        val start = length
+        append(label)
+        if (rawUrl.startsWith("https://", ignoreCase = true) || rawUrl.startsWith("http://", ignoreCase = true)) {
+            addLink(LinkAnnotation.Url(rawUrl), start, length)
+        }
+        cursor = match.range.last + 1
+    }
+    append(this@toClickableLinks.substring(cursor))
 }
