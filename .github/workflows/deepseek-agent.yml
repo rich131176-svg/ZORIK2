@@ -1,4 +1,4 @@
-name: Free Gemini coding agent
+name: Free OpenCode coding agent
 
 on:
   issue_comment:
@@ -10,7 +10,7 @@ permissions:
   issues: write
 
 jobs:
-  gemini:
+  opencode:
     if: >-
       github.event.comment.user.login == github.repository_owner &&
       startsWith(github.event.comment.body, '/jorik ')
@@ -30,14 +30,14 @@ jobs:
       - name: Install OpenCode
         run: npm install --global @opencode/cli
 
-      - name: Run Gemini on the requested task
+      - name: Run OpenCode with a free model
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
-          if [ -z "${GEMINI_API_KEY:-}" ]; then
-            echo "::error::Repository Actions secret GEMINI_API_KEY is missing."
+          if [ -z "${OPENCODE_API_KEY:-}" ]; then
+            echo "::error::Repository Actions secret OPENCODE_API_KEY is missing."
             exit 1
           fi
 
@@ -61,7 +61,8 @@ jobs:
           Do not print, expose, or write any API keys or secrets to files or logs.
           EOF
           )
-          opencode run --standalone --auto --model gemini-openai/gemini-3.8-flash "$PROMPT
+
+          opencode run --standalone --auto --model opencode/deepseek-v4.1-flash-free "$PROMPT
 
           USER TASK:
           $TASK"
