@@ -61,7 +61,7 @@ jobs:
           Do not print, expose, or write any API keys or secrets to files or logs.
           EOF
           )
-          opencode run --auto --model deepseek/deepseek-v4.1-flash "$PROMPT
+          opencode run --standalone --auto --model deepseek/deepseek-v4.1-flash "$PROMPT
 
           USER TASK:
           $TASK"
