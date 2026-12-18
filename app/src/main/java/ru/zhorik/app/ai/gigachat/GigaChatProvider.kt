@@ -112,7 +112,9 @@ class GigaChatProvider(
                     "Не считай два URL одного сайта независимыми источниками.\\n" + toJson(collected).toString()
             }
             messages.put(0, JSONObject().put("role", "system").put("content", weatherContext))
-        }        while (true) {
+        }
+
+        while (true) {
             val message = complete(authKey, messages, offerSearch = webSearch != null && searches < MAX_SEARCHES)
             val call = message.optJSONObject("function_call")
             if (call == null) {
@@ -348,5 +350,6 @@ class GigaChatProvider(
         const val SEARCH_FUNCTION = "web_search"
         const val SOURCES_TITLE = "Источники:"
         const val MAX_SEARCHES = 2
+        val WEATHER_TERMS = Regex("(?iu)\\b(weather|forecast|temperature|rain|snow)\\b|погод|температур|осадк|ветер|прогноз")
     }
 }
