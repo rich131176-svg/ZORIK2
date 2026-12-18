@@ -69,3 +69,6 @@ curl -i 'https://zhorik-tavily-proxy.<account>.workers.dev/search' \
 - Ответы не кэшируются.
 
 Worker нельзя считать готовым к эксплуатации, пока оба секрета не заданы и endpoint не прошёл проверку. Не публикуйте proxy token в репозитории, APK открытым текстом или скриншотах.
+
+
+Deployment note: the Worker deployment workflow runs on pushes to `stage-5-cloudflare-proxy` when files under this directory change; pull requests run validation only.
