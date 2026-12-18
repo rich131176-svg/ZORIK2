@@ -1,6 +1,8 @@
 name: Groq free-tier coding agent
 
 on:
+  push:
+    branches: [setup/groq-free-agent]
   issue_comment:
     types: [created]
   pull_request:
@@ -14,7 +16,7 @@ permissions:
 jobs:
   groq:
     if: >-
-      github.event_name == 'pull_request' ||
+      github.event_name == 'pull_request' || github.event_name == 'push' ||
       (github.event.comment.user.login == github.repository_owner &&
        (startsWith(github.event.comment.body, '/jorik ') ||
         startsWith(github.event.comment.body, '/jorik-test ')))
@@ -27,7 +29,7 @@ jobs:
           fetch-depth: 0
 
       - name: Verify Groq API (low-token smoke test)
-        if: github.event_name == 'pull_request' || startsWith(github.event.comment.body, '/jorik-test ')
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || startsWith(github.event.comment.body, '/jorik-test ')
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         shell: bash
