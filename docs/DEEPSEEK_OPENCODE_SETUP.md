@@ -40,9 +40,9 @@ Then start it from the repository root:
 opencode
 ```
 
-The root `opencode.json` selects the DeepSeek Flash model and declares `DEEPSEEK_API_KEY` as the provider credential environment variable. The key itself remains in the Codespaces secret store.
+The root `opencode.json` selects `deepseek/deepseek-v4.1-flash` from OpenCode's provider catalog and declares `DEEPSEEK_API_KEY` as the provider credential environment variable. DeepSeek's direct API model name is `deepseek-flash`; OpenCode uses its own catalog model ID. The key itself remains in the Codespaces secret store.
 
-If OpenCode asks for a provider login despite the environment variable being present, use `/connect`, choose **DeepSeek**, and follow its credential prompt. Then use `/models` to select `deepseek/deepseek-flash`.
+If OpenCode asks for a provider login despite the environment variable being present, use `/connect`, choose **DeepSeek**, and follow its credential prompt. Then use `/models` to select `deepseek/deepseek-v4.1-flash`.
 
 ## 4. First safe task
 
