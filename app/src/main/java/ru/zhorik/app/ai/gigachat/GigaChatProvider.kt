@@ -84,6 +84,36 @@ class GigaChatProvider(
         val sources = LinkedHashMap<String, String>()
         var searchProblem: String? = null
         var searches = 0
+
+        // Погодный поиск запускается кодом, а не оставляется на усмотрение модели.
+        // Два разных поисковых запроса дают модели материал для реального сравнения.
+        val latestUserText = history.lastOrNull { it.role == Role.USER }?.text.orEmpty()
+        val weatherRequest = WEATHER_TERMS.containsMatchIn(latestUserText)
+        if (webSearch != null && weatherRequest) {
+            val weatherQueries = listOf(
+                "$latestUserText прогноз погоды температура ветер осадки",
+                "$latestUserText прогноз погоды site:meteoblue.com",
+            )
+            val collected = mutableListOf<SearchHit>()
+            weatherQueries.forEach { query ->
+                searches++
+                when (val result = webSearch.search(query)) {
+                    is SearchResult.Success -> {
+                        collected += result.hits
+                        result.hits.forEach { hit -> sources.putIfAbsent(hit.url, hit.title.ifBlank { hit.url }) }
+                    }
+                    is SearchResult.Failure -> searchProblem = result.message
+                }
+            }
+            val weatherContext = if (collected.isEmpty()) {
+                "Автоматическая проверка погоды не вернула результатов. Не выдавай прогноз как проверенный."
+            } else {
+                "Результаты двух отдельных поисковых запросов погоды. Сопоставь источники, даты, единицы измерения и местное время. " +
+                    "Не считай два URL одного сайта независимыми источниками.\n" + toJson(collected).toString()
+            }
+            messages.put(0, JSONObject().put("role", "system").put("content", weatherContext))
+        }
+
         while (true) {
             val message = complete(authKey, messages, offerSearch = webSearch != null && searches < MAX_SEARCHES)
             val call = message.optJSONObject("function_call")
@@ -320,5 +350,6 @@ class GigaChatProvider(
         const val SEARCH_FUNCTION = "web_search"
         const val SOURCES_TITLE = "Источники:"
         const val MAX_SEARCHES = 2
+        val WEATHER_TERMS = Regex("(?iu)\\b(weather|forecast|temperature|rain|snow)\\b|погод|температур|осадк|ветер|прогноз")
     }
 }
