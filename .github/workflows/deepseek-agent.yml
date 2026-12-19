@@ -152,18 +152,17 @@ jobs:
           You are the coding agent for this Android repository.
           Inspect only relevant files before acting. Keep context and output concise.
           The workflow has already created and checked out your isolated agent/<short-task-slug> branch.
-          Stay on the current branch. Do not create or switch branches. Never push or merge a pull request.
+          Stay on the current branch. Do not create or switch branches.
+          Do not run git commands, commit, push, create pull requests, or merge anything.
+          Git operations are performed by the workflow after your editing task finishes.
           Respect the user's exact file and path requirements. If the user names a file,
           edit that exact file; do not substitute a different file or move the requested
           change into documentation or another location. Do not modify unrelated files.
-          Before committing, inspect the complete diff and verify every requested
-          acceptance criterion. If the requested scope cannot be met safely, stop and
-          report the exact reason instead of making a nearby substitute change.
-          Make the smallest safe change and run only relevant checks.
+          If the user puts exact file or directory paths in backticks, treat those paths
+          as a strict allowlist. Do not change any other path.
+          Make the smallest safe change and run only relevant checks using available tools.
           If tools are unavailable, a rate limit is hit, or the task cannot be verified,
-          stop and report the exact reason. Do not invent tool names.
-          Commit the completed changes on the current agent branch. The workflow will validate,
-          push the branch, and create the pull request. Do not merge anything.
+          stop and report the exact reason instead of attempting unavailable commands.
           Never expose credentials or secrets.
           EOF
           )
@@ -172,11 +171,12 @@ jobs:
           USER TASK:
           $task"
 
-      - name: Validate agent branch and create pull request
+      - name: Validate agent scope, commit, and create pull request
         if: steps.command.outputs.command == 'task'
         env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: \${{ github.token }}
+          DEFAULT_BRANCH: \${{ github.event.repository.default_branch }}
+          COMMENT_BODY: \${{ github.event.comment.body }}
         shell: bash
         run: |
           set -euo pipefail
@@ -191,16 +191,65 @@ jobs:
           fi
 
           git fetch origin "$DEFAULT_BRANCH"
-          if [[ -n "$(git status --porcelain)" ]]; then
-            echo "::error::Coding agent left uncommitted changes. Refusing to publish an incomplete task."
-            git status --short
+          base="origin/$DEFAULT_BRANCH"
+          mapfile -t changed_files < <(
+            {
+              git diff --name-only "$base"
+              git ls-files --others --exclude-standard
+            } | sed '/^$/d' | sort -u
+          )
+          if (( \${#changed_files[@]} == 0 )); then
+            echo "::error::Coding agent made no file changes."
             exit 1
           fi
-          if [[ -z "$(git rev-list "origin/$DEFAULT_BRANCH..HEAD")" ]]; then
+
+          # Backticked repository paths in the owner's task form a strict allowlist.
+          python3 - <<'PY'
+          import os, re
+          body = os.environ.get("COMMENT_BODY", "")
+          task = body.split("\\n", 1)[0]
+          task = re.sub(r"^/jorik\s*", "", task)
+          allowed = set()
+          for token in re.findall(r"\x60([^\x60]+)\x60", task):
+              token = token.strip()
+              if "/" in token and not any(ch in token for ch in "*?[]"):
+                  allowed.add(token)
+          with open("/tmp/jorik-allowed-paths.txt", "w", encoding="utf-8") as f:
+              for path in sorted(allowed):
+                  f.write(path + "\\n")
+          print("Explicit path allowlist:", ", ".join(sorted(allowed)) if allowed else "(none)")
+          PY
+
+          if [[ -s /tmp/jorik-allowed-paths.txt ]]; then
+            for changed in "\${changed_files[@]}"; do
+              allowed_match=false
+              while IFS= read -r allowed; do
+                [[ -z "$allowed" ]] && continue
+                if [[ "$changed" == "$allowed" || ( -d "$allowed" && "$changed" == "$allowed/"* ) ]]; then
+                  allowed_match=true
+                  break
+                fi
+              done < /tmp/jorik-allowed-paths.txt
+              if [[ "$allowed_match" != true ]]; then
+                echo "::error::Out-of-scope file changed: $changed"
+                echo "::error::The task's explicit backticked paths are a strict allowlist."
+                exit 1
+              fi
+            done
+          fi
+
+          printf 'Changed files:\n'
+          printf ' - %s\n' "\${changed_files[@]}"
+          git add -- "\${changed_files[@]}"
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git commit -m "Complete Жорик coding-agent task"
+          fi
+
+          if [[ -z "$(git rev-list "$base..HEAD")" ]]; then
             echo "::error::Agent branch contains no commits ahead of the default branch."
             exit 1
           fi
-          git diff --check "origin/$DEFAULT_BRANCH...HEAD"
 
           git push --set-upstream origin "$branch"
           existing_pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json url --jq '.[0].url // empty')"
@@ -209,5 +258,4 @@ jobs:
           else
             gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
               --title "$(git log -1 --pretty=%s)" \
-              --body "Created by the Жорик coding-agent workflow. Please review the diff and run results before merging. Automatic merging is disabled."
-          fi
+              --body "Created by the Жорик coding-agent workflow. The workflow validated the changed-file scope and whitespace. Please review the diff and run results before merging. Automatic merging is disabled."
