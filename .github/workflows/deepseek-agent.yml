@@ -116,6 +116,7 @@ jobs:
           set -euo pipefail
           task="${COMMENT_BODY#/jorik}"
           task="${task# }"
+          task="$(printf '%s\n' "$task" | head -n 1)"
           slug="$(printf '%s' "$task" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
           if [[ -z "$slug" ]]; then
             slug="task"
