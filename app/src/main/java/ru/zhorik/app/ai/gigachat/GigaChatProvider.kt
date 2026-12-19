@@ -41,15 +41,42 @@ class GigaChatProvider(
     override val id = "gigachat"
     override val displayName = "GigaChat"
 
+    /** Замер последнего ответа (диагностика): сколько ушло на вход, модель и поиск. */
+    @Volatile
+    var lastTiming: String? = null
+        private set
+
     private val socketFactory by lazy(socketFactoryProvider)
     private val mutex = Mutex()
     private var token: String? = null
     private var tokenExpiresAtMs = 0L
+    private var authNanos = 0L
+    private var chatNanos = 0L
+    private var chatCalls = 0
+    private var searchNanos = 0L
+    private var searchCalls = 0
 
     override suspend fun reply(history: List<ChatMessage>): AiResult = mutex.withLock {
         withContext(Dispatchers.IO) {
-            guarded { AiResult.Success(converse(requireKey(), history)) }
+            authNanos = 0L
+            chatNanos = 0L
+            chatCalls = 0
+            searchNanos = 0L
+            searchCalls = 0
+            try {
+                guarded { AiResult.Success(converse(requireKey(), history)) }
+            } finally {
+                lastTiming = timingSummary()
+            }
         }
+    }
+
+    private fun timingSummary(): String {
+        val parts = mutableListOf<String>()
+        if (authNanos > 0) parts += "вход GigaChat ${authNanos / 1_000_000} мс"
+        parts += "модель ${chatNanos / 1_000_000} мс (запросов: $chatCalls)"
+        if (searchCalls > 0) parts += "поиск ${searchNanos / 1_000_000} мс (запросов: $searchCalls)"
+        return "ИИ внутри: " + parts.joinToString("; ") + "."
     }
 
     /** Проверка ключа без расхода токенов модели: только получение токена доступа. */
@@ -95,15 +122,19 @@ class GigaChatProvider(
             searches++
             val query = arguments(call).optString("query").trim()
             val output = JSONObject()
-            when (val result = if (query.isEmpty()) SearchResult.Failure("пустой запрос") else webSearch.search(query)) {
+            val searchStart = System.nanoTime()
+            val searchResult = if (query.isEmpty()) SearchResult.Failure("пустой запрос") else webSearch.search(query)
+            searchNanos += System.nanoTime() - searchStart
+            searchCalls++
+            when (searchResult) {
                 is SearchResult.Success -> {
                     searchProblem = null
-                    result.hits.forEach { sources.add(it.url) }
-                    output.put("results", toJson(result.hits))
+                    searchResult.hits.forEach { sources.add(it.url) }
+                    output.put("results", toJson(searchResult.hits))
                 }
                 is SearchResult.Failure -> {
-                    searchProblem = result.message
-                    output.put("error", result.message)
+                    searchProblem = searchResult.message
+                    output.put("error", searchResult.message)
                 }
             }
             messages.put(message)
@@ -211,6 +242,7 @@ class GigaChatProvider(
         if (!force && current != null && System.currentTimeMillis() < tokenExpiresAtMs - TOKEN_MARGIN_MS) {
             return current
         }
+        val authStart = System.nanoTime()
         val response = post(
             url = AUTH_URL,
             headers = mapOf(
@@ -221,6 +253,7 @@ class GigaChatProvider(
             ),
             body = "scope=$SCOPE",
         )
+        authNanos += System.nanoTime() - authStart
         if (response.code !in 200..299) throw statusError(response.code, authStage = true)
         try {
             val json = JSONObject(response.body)
@@ -251,7 +284,8 @@ class GigaChatProvider(
                 .put("function_call", if (offerSearch) "auto" else "none")
                 .put("functions", JSONArray().put(searchFunction()))
         }
-        return post(
+        val chatStart = System.nanoTime()
+        val result = post(
             url = CHAT_URL,
             headers = mapOf(
                 "Content-Type" to "application/json",
@@ -260,6 +294,9 @@ class GigaChatProvider(
             ),
             body = request.toString(),
         )
+        chatNanos += System.nanoTime() - chatStart
+        chatCalls++
+        return result
     }
 
     private fun roleName(role: Role) = when (role) {
