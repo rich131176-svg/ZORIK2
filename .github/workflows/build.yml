@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   debug-apk:
     runs-on: ubuntu-latest
@@ -16,7 +21,34 @@ jobs:
         with:
           gradle-version: 8.9
       - run: gradle :app:assembleDebug --stacktrace
+
+      # Keep the repository's Actions storage under control.
+      # Run cleanup only for trusted push/manual runs, not pull_request events.
+      - name: Prune old APK artifacts
+        if: github.event_name != 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 }
+            );
+            const apkArtifacts = artifacts
+              .filter(a => a.name === 'zhorik-debug-apk')
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+            const keep = new Set(apkArtifacts.slice(0, 4).map(a => a.id));
+            const remove = apkArtifacts.filter(a => !keep.has(a.id));
+            for (const artifact of remove) {
+              await github.rest.actions.deleteArtifact({
+                owner, repo, artifact_id: artifact.id
+              });
+            }
+            core.info(`Kept ${Math.min(4, apkArtifacts.length)} newest APK artifacts; deleted ${remove.length} older ones.`);
+
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: zhorik-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          retention-days: 3
