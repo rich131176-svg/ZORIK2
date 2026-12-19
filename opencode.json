@@ -18,6 +18,23 @@
           }
         }
       }
+    },
+    "deepseek": {
+      "name": "DeepSeek API",
+      "env": ["DEEPSEEK_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.deepseek.com"
+      },
+      "models": {
+        "deepseek-flash": {
+          "name": "DeepSeek V4.1 Flash",
+          "limit": {
+            "context": 1000000,
+            "output": 384000
+          }
+        }
+      }
     }
   }
 }
