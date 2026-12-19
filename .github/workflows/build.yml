@@ -22,8 +22,7 @@ jobs:
           gradle-version: 8.9
       - run: gradle :app:assembleDebug --stacktrace
 
-      # Keep the repository's Actions storage under control.
-      # Run cleanup only for trusted push/manual runs, not pull_request events.
+      # Keep Actions storage under control. Never delete artifacts on untrusted PR runs.
       - name: Prune old APK artifacts
         if: github.event_name != 'pull_request'
         uses: actions/github-script@v7
@@ -34,17 +33,35 @@ jobs:
               github.rest.actions.listArtifactsForRepo,
               { owner, repo, per_page: 100 }
             );
-            const apkArtifacts = artifacts
+
+            // Keep at most 3 existing debug APKs; the new upload below makes 4.
+            const debugArtifacts = artifacts
               .filter(a => a.name === 'zhorik-debug-apk')
               .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-            const keep = new Set(apkArtifacts.slice(0, 4).map(a => a.id));
-            const remove = apkArtifacts.filter(a => !keep.has(a.id));
+            const removeDebug = debugArtifacts.slice(3);
+
+            // Keep the 2 newest artifacts for each signed-test artifact name.
+            const signedGroups = new Map();
+            for (const artifact of artifacts.filter(a => /^zhorik-.*-signed$/.test(a.name))) {
+              if (!signedGroups.has(artifact.name)) signedGroups.set(artifact.name, []);
+              signedGroups.get(artifact.name).push(artifact);
+            }
+            const removeSigned = [];
+            for (const group of signedGroups.values()) {
+              group.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+              removeSigned.push(...group.slice(2));
+            }
+
+            const remove = [...removeDebug, ...removeSigned];
             for (const artifact of remove) {
               await github.rest.actions.deleteArtifact({
                 owner, repo, artifact_id: artifact.id
               });
             }
-            core.info(`Kept ${Math.min(4, apkArtifacts.length)} newest APK artifacts; deleted ${remove.length} older ones.`);
+            core.info(
+              `Kept ${Math.min(3, debugArtifacts.length)} existing debug APKs (4 after upload), ` +
+              `kept 2 per signed-test artifact name; deleted ${remove.length} old artifacts.`
+            );
 
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
