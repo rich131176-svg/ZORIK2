@@ -1,55 +1,24 @@
-# Бесплатный coding agent для Жорика: Groq + OpenCode
+# Coding agents for Жорик (ZORIK2)
 
-GitHub Actions запускает OpenCode CLI с Groq API и моделью `openai/gpt-oss-120b`. В workflow нет автоматического переключения на платные модели.
+The repository keeps two independent coding-agent providers:
 
-## 1. Получить Groq API key
+- **Groq**: existing default/free-tier workflow. Use `/jorik-test` and `/jorik task`.
+- **DeepSeek**: separate API workflow. Use `/jorik-deepseek-test` for a no-token authentication/model-list check, or `/jorik-deepseek task` to run a coding task.
 
-1. Открой https://console.groq.com/ и создай/открой аккаунт.
-2. Перейди в API Keys: https://console.groq.com/keys
-3. Создай API key.
-4. Оставь аккаунт на Free plan. Не переходи на Developer, не добавляй платёжный способ и не включай платное использование.
+## DeepSeek setup
 
-Groq указывает для Free plan у `openai/gpt-oss-120b` базовые лимиты: 10 запросов в минуту, 100 запросов в сутки, 8 000 токенов в минуту и 200 000 токенов в сутки. Точные лимиты конкретной организации смотри в https://console.groq.com/settings/limits. При превышении лимита API возвращает 429.
+The workflow expects a GitHub Actions repository secret named exactly `DEEPSEEK_API_KEY`. Store the key only in GitHub Settings → Secrets and variables → Actions. Never commit it, paste it into issue comments, print it in logs, or send it in chat.
 
-Официальные источники:
-- https://console.groq.com/docs/rate-limits
-- https://console.groq.com/docs/models
-- https://console.groq.com/docs/billing-faqs
+The repository previously had a DeepSeek setup in PR #14. GitHub does not reveal secret values through the repository API, so the current presence of the Actions secret cannot be confirmed by read-only repository inspection. The `/jorik-deepseek-test` command checks whether Actions can access the secret and calls `GET https://api.deepseek.com/models`. This validates key acceptance and model availability without generating tokens or spending API balance. It does not prove that the account has a positive balance.
 
-## 2. Добавить ключ в GitHub Actions
+## Model and endpoint
 
-В репозитории открой Settings → Secrets and variables → Actions.
-Создай Repository secret:
+OpenCode uses the official OpenAI-compatible endpoint `https://api.deepseek.com` and model ID `deepseek/deepseek-flash`. DeepSeek currently documents the API model name as `deepseek-flash`, served by the current V4.1 Flash release. See https://api-docs.deepseek.com/quick_start/pricing/ and https://api-docs.deepseek.com/.
 
-- Name: `GROQ_API_KEY`
-- Value: ключ из Groq Console.
+Groq remains the default model in `opencode.json`. DeepSeek is an additional provider and does not replace Groq or alter the Android app.
 
-Не вставляй ключ в комментарии, файлы, логи или этот чат. Не удаляй старые Gemini/DeepSeek secrets до успешной проверки нового провайдера.
+## Safe workflow
 
-## 3. Проверить подключение без изменений
+For DeepSeek tasks, the workflow creates an isolated `agent/deepseek-*` branch. OpenCode edits files but is not allowed to run Git operations. The workflow validates changed paths and whitespace, then commits, pushes, and opens a PR. It never merges automatically.
 
-После добавления секрета открой PR: он автоматически запустит read-only smoke test. Если запуск успел завершиться ошибкой из-за отсутствующего ключа, добавь secret и повторно запусти failed check. Для ручной диагностики в issue или pull request оставь комментарий:
-
-```
-/jorik-test Ответь одной строкой: Groq API работает. Затем кратко назови модель.
-```
-
-Команда `/jorik-test` запускает read-only диагностику: агент не меняет файлы, не создаёт ветки, коммиты и PR.
-
-## 4. Обычная задача Жорику
-
-После успешной диагностики используй комментарий:
-
-```
-/jorik Опиши задачу здесь
-```
-
-Для обычной задачи агент создаёт отдельную ветку `agent/*`, запускает подходящие проверки и открывает PR. Он не коммитит в main и не сливает PR.
-
-## 5. Стоимость и ограничения
-
-- Workflow закреплён за `groq/openai/gpt-oss-120b`; платного fallback нет.
-- Если ключ отсутствует, модель недоступна или бесплатная квота исчерпана, запуск завершается ошибкой.
-- Groq указывает, что переход на Developer tier требует действительного платёжного способа. Не переходи на этот тариф.
-- Free tier имеет строгие лимиты и не гарантирует бесперебойную работу coding agent.
-- Перед отправкой приватного кода учитывай условия обработки данных Groq и не передавай секреты, пароли или личные данные.
+A successful `/jorik-deepseek-test` is a no-billing connectivity check. A real coding task calls the model and is billed according to DeepSeek's current API pricing and account balance. Do not run a task until the no-token test succeeds and spending is explicitly accepted.
