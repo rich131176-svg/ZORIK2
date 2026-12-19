@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write
 jobs:
   signed-apk:
     runs-on: ubuntu-latest
@@ -55,4 +56,31 @@ jobs:
         with:
           name: zhorik-0.5.2-test-signed
           path: Zhorik-0.5.2-test-signed.apk
-          retention-days: 30
+          retention-days: 7
+
+      # Keep only the 2 newest artifacts for each signed-test artifact name.
+      - name: Prune old signed test APK artifacts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 }
+            );
+            const groups = new Map();
+            for (const artifact of artifacts.filter(a => /^zhorik-.*-signed$/.test(a.name))) {
+              if (!groups.has(artifact.name)) groups.set(artifact.name, []);
+              groups.get(artifact.name).push(artifact);
+            }
+            let deleted = 0;
+            for (const group of groups.values()) {
+              group.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+              for (const artifact of group.slice(2)) {
+                await github.rest.actions.deleteArtifact({
+                  owner, repo, artifact_id: artifact.id
+                });
+                deleted++;
+              }
+            }
+            core.info(`Kept 2 newest artifacts per signed-test name; deleted ${deleted} older artifacts.`);
