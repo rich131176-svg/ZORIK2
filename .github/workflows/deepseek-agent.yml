@@ -260,3 +260,4 @@ jobs:
             gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
               --title "$(git log -1 --pretty=%s)" \
               --body "Created by the Жорик coding-agent workflow. The workflow validated the changed-file scope and whitespace. Please review the diff and run results before merging. Automatic merging is disabled."
+          fi
