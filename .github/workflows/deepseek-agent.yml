@@ -174,9 +174,9 @@ jobs:
       - name: Validate agent scope, commit, and create pull request
         if: steps.command.outputs.command == 'task'
         env:
-          GH_TOKEN: \${{ github.token }}
-          DEFAULT_BRANCH: \${{ github.event.repository.default_branch }}
-          COMMENT_BODY: \${{ github.event.comment.body }}
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
         shell: bash
         run: |
           set -euo pipefail
@@ -198,7 +198,7 @@ jobs:
               git ls-files --others --exclude-standard
             } | sed '/^$/d' | sort -u
           )
-          if (( \${#changed_files[@]} == 0 )); then
+          if (( ${#changed_files[@]} == 0 )); then
             echo "::error::Coding agent made no file changes."
             exit 1
           fi
@@ -207,7 +207,7 @@ jobs:
           python3 - <<'PY'
           import os, re
           body = os.environ.get("COMMENT_BODY", "")
-          task = body.split("\\n", 1)[0]
+          task = body.split("\n", 1)[0]
           task = re.sub(r"^/jorik\s*", "", task)
           allowed = set()
           for token in re.findall(r"\x60([^\x60]+)\x60", task):
@@ -216,12 +216,12 @@ jobs:
                   allowed.add(token)
           with open("/tmp/jorik-allowed-paths.txt", "w", encoding="utf-8") as f:
               for path in sorted(allowed):
-                  f.write(path + "\\n")
+                  f.write(path + "\n")
           print("Explicit path allowlist:", ", ".join(sorted(allowed)) if allowed else "(none)")
           PY
 
           if [[ -s /tmp/jorik-allowed-paths.txt ]]; then
-            for changed in "\${changed_files[@]}"; do
+            for changed in "${changed_files[@]}"; do
               allowed_match=false
               while IFS= read -r allowed; do
                 [[ -z "$allowed" ]] && continue
@@ -239,8 +239,8 @@ jobs:
           fi
 
           printf 'Changed files:\n'
-          printf ' - %s\n' "\${changed_files[@]}"
-          git add -- "\${changed_files[@]}"
+          printf ' - %s\n' "${changed_files[@]}"
+          git add -- "${changed_files[@]}"
           git diff --cached --check
           if ! git diff --cached --quiet; then
             git commit -m "Complete Жорик coding-agent task"
