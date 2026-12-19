@@ -116,6 +116,150 @@ jobs:
           set -euo pipefail
           task="${COMMENT_BODY#/jorik}"
           task="${task# }"
+          task="${task%%
+          if [[ -z "$slug" ]]; then
+            slug="task"
+          fi
+          branch="agent/${slug}-${GITHUB_RUN_ID}"
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "Prepared isolated coding branch: $branch"
+
+      - name: Run OpenCode coding task
+        if: steps.command.outputs.command == 'task'
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${GROQ_API_KEY:-}" ]]; then
+            echo "::error::Repository Actions secret GROQ_API_KEY is missing."
+            exit 1
+          fi
+          task="${COMMENT_BODY#/jorik}"
+          task="${task# }"
+          if [[ -z "$task" ]]; then
+            echo "::error::No task text was provided."
+            exit 1
+          fi
+          npm install --global @opencode/cli
+          prompt=$(cat <<'EOF'
+          You are the coding agent for this Android repository.
+          Inspect only relevant files before acting. Keep context and output concise.
+          The workflow has already created and checked out your isolated agent/<short-task-slug> branch.
+          Stay on the current branch. Do not create or switch branches.
+          Do not run git commands, commit, push, create pull requests, or merge anything.
+          Git operations are performed by the workflow after your editing task finishes.
+          Respect the user's exact file and path requirements. If the user names a file,
+          edit that exact file; do not substitute a different file or move the requested
+          change into documentation or another location. Do not modify unrelated files.
+          If the user puts exact file or directory paths in backticks, treat those paths
+          as a strict allowlist. Do not change any other path.
+          Make the smallest safe change and run only relevant checks using available tools.
+          If tools are unavailable, a rate limit is hit, or the task cannot be verified,
+          stop and report the exact reason instead of attempting unavailable commands.
+          Never expose credentials or secrets.
+          EOF
+          )
+          opencode run --standalone --auto --model groq/openai/gpt-oss-120b "$prompt
+
+          USER TASK:
+          $task"
+
+      - name: Validate agent scope, commit, and create pull request
+        if: steps.command.outputs.command == 'task'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="$(git branch --show-current)"
+          if [[ ! "$branch" =~ ^agent/[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::Coding agent must finish on agent/<short-task-slug>; current branch is '$branch'."
+            exit 1
+          fi
+          if [[ "$branch" == "$DEFAULT_BRANCH" ]]; then
+            echo "::error::Refusing to publish coding-agent changes from the default branch."
+            exit 1
+          fi
+
+          git fetch origin "$DEFAULT_BRANCH"
+          base="origin/$DEFAULT_BRANCH"
+          mapfile -t changed_files < <(
+            {
+              git diff --name-only "$base"
+              git ls-files --others --exclude-standard
+            } | sed '/^$/d' | sort -u
+          )
+          if (( ${#changed_files[@]} == 0 )); then
+            echo "::error::Coding agent made no file changes."
+            exit 1
+          fi
+
+          # Backticked repository paths in the owner's task form a strict allowlist.
+          python3 - <<'PY'
+          import os, re
+          body = os.environ.get("COMMENT_BODY", "")
+          task = body.split("\n", 1)[0]
+          task = re.sub(r"^/jorik\s*", "", task)
+          allowed = set()
+          for token in re.findall(r"\x60([^\x60]+)\x60", task):
+              token = token.strip()
+              if "/" in token and not any(ch in token for ch in "*?[]"):
+                  allowed.add(token)
+          with open("/tmp/jorik-allowed-paths.txt", "w", encoding="utf-8") as f:
+              for path in sorted(allowed):
+                  f.write(path + "\n")
+          print("Explicit path allowlist:", ", ".join(sorted(allowed)) if allowed else "(none)")
+          PY
+
+          if [[ -s /tmp/jorik-allowed-paths.txt ]]; then
+            for changed in "${changed_files[@]}"; do
+              allowed_match=false
+              while IFS= read -r allowed; do
+                [[ -z "$allowed" ]] && continue
+                if [[ "$changed" == "$allowed" || ( -d "$allowed" && "$changed" == "$allowed/"* ) ]]; then
+                  allowed_match=true
+                  break
+                fi
+              done < /tmp/jorik-allowed-paths.txt
+              if [[ "$allowed_match" != true ]]; then
+                echo "::error::Out-of-scope file changed: $changed"
+                echo "::error::The task's explicit backticked paths are a strict allowlist."
+                exit 1
+              fi
+            done
+          fi
+
+          printf 'Changed files:\n'
+          printf ' - %s\n' "${changed_files[@]}"
+          git add -- "${changed_files[@]}"
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git commit -m "Complete Жорик coding-agent task"
+          fi
+
+          if [[ -z "$(git rev-list "$base..HEAD")" ]]; then
+            echo "::error::Agent branch contains no commits ahead of the default branch."
+            exit 1
+          fi
+
+          git push --set-upstream origin "$branch"
+          existing_pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "$existing_pr" ]]; then
+            echo "Pull request already exists: $existing_pr"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
+              --title "$(git log -1 --pretty=%s)" \
+              --body "Created by the Жорик coding-agent workflow. The workflow validated the changed-file scope and whitespace. Please review the diff and run results before merging. Automatic merging is disabled."
+\n'*}"
           slug="$(printf '%s' "$task" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40)"
           if [[ -z "$slug" ]]; then
             slug="task"
