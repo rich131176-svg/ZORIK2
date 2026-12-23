@@ -39,6 +39,7 @@ import ru.zhorik.app.memory.ROLE_ASSISTANT
 import ru.zhorik.app.memory.ROLE_USER
 import ru.zhorik.app.memory.ZhorikDatabase
 import ru.zhorik.app.search.TavilySearch
+import ru.zhorik.app.search.ProxyConfig
 import ru.zhorik.app.security.SecretStore
 import ru.zhorik.app.stt.AndroidSpeechEngine
 import ru.zhorik.app.stt.BargeInAudioProbe
@@ -51,6 +52,8 @@ import ru.zhorik.app.tts.VoiceSettings
 import ru.zhorik.app.tts.VoiceSettingsStore
 import ru.zhorik.app.tts.VoiceTimings
 import ru.zhorik.app.ui.settings.TAVILY_KEY_NAME
+import ru.zhorik.app.ui.settings.TAVILY_PROXY_URL_NAME
+import ru.zhorik.app.ui.settings.TAVILY_PROXY_TOKEN_NAME
 import ru.zhorik.app.ui.settings.VoiceUiState
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
@@ -76,7 +79,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val gigaChat = GigaChatProvider(
         keyProvider = { secrets.load(KEY_NAME) },
         socketFactoryProvider = { GigaChatTls.socketFactory(app) },
-        webSearch = TavilySearch { secrets.load(TAVILY_KEY_NAME) },
+        webSearch = TavilySearch(
+            keyProvider = { secrets.load(TAVILY_KEY_NAME) },
+            proxyConfigProvider = {
+                val url = secrets.load(TAVILY_PROXY_URL_NAME).orEmpty()
+                val token = secrets.load(TAVILY_PROXY_TOKEN_NAME).orEmpty()
+                if (url.isBlank() && token.isBlank()) null else ProxyConfig(url, token)
+            },
+        ),
     )
     private val provider: AiProvider = gigaChat
     private val phone = PhoneActions(app)
@@ -97,11 +107,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var bargeInJob: Job? = null
     private var soundWatchJob: Job? = null
 
-    // Замер задержки после перебивания (только диагностика, на работу не влияет).
+    // Замер задержки (только диагностика, на работу не влияет).
     private var timingDetect: String? = null
     private var timingFinishMs: Long = -1
     private var timingReplyMs: Long = -1
     private var timingSoundMs: Long = -1
+    private var timingAi: String? = null
     private var timingPending: Boolean = false
     private var timingSoundPending: Boolean = false
 
@@ -154,6 +165,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var reply: String? = null
             var leftApp = false
             var forceCallListen = false
+            var usedAi = false
             val replyStartNanos = System.nanoTime()
             try {
                 val now = System.currentTimeMillis()
@@ -185,17 +197,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         leftApp = command.leavesApp
                         reply = command.text
                     } else {
+                        usedAi = true
                         reply = requestReply(id)
                     }
                 }
             } finally {
                 _ui.update { it.copy(sending = false) }
             }
-            if (timed) {
-                timingReplyMs = (System.nanoTime() - replyStartNanos) / 1_000_000
-                if (reply != null) timingSoundPending = true
-                publishTiming()
+            timingReplyMs = (System.nanoTime() - replyStartNanos) / 1_000_000
+            timingAi = if (usedAi) gigaChat.lastTiming else null
+            if (!timed) {
+                timingFinishMs = -1
+                timingSoundMs = -1
             }
+            if (timed && reply != null) timingSoundPending = true
+            publishTiming()
             if (reply != null && !leftApp && (fromVoice || voiceStore.load().speakAllReplies)) {
                 speak(reply, continueListening = fromVoice, forceListen = forceCallListen)
             }
@@ -403,11 +419,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         timingDetect?.let { lines += it }
         val stages = mutableListOf<String>()
         if (timingFinishMs >= 0) stages += "распознавание после конца фразы $timingFinishMs мс"
-        if (timingReplyMs >= 0) stages += "ответ ИИ $timingReplyMs мс"
+        if (timingReplyMs >= 0) stages += "ответ целиком $timingReplyMs мс"
         if (timingSoundMs >= 0) stages += "до первого звука озвучки $timingSoundMs мс"
         if (stages.isNotEmpty()) {
             lines += stages.joinToString("; ") + ". Плюс пауза конца фразы ${BargeInController.END_SILENCE_MS} мс."
         }
+        timingAi?.let { lines += it }
         return if (lines.isEmpty()) null else lines.joinToString("\n")
     }
 

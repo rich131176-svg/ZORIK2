@@ -1,5 +1,6 @@
 package ru.zhorik.app.ui.chat
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,10 +25,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import ru.zhorik.app.memory.MessageEntity
 import ru.zhorik.app.memory.ROLE_USER
@@ -168,9 +178,35 @@ fun ChatScreen(
     }
 }
 
+private const val LINK_TAG = "URL"
+private val LINK_REGEX = Regex("https?://\\S+")
+
+/** Ссылки в тексте подчёркиваются и помечаются для нажатия; знаки препинания в конце в адрес не входят. */
+private fun withLinks(text: String, linkColor: androidx.compose.ui.graphics.Color): AnnotatedString =
+    buildAnnotatedString {
+        var last = 0
+        for (match in LINK_REGEX.findAll(text)) {
+            val url = match.value.trimEnd('.', ',', ';', ')', '!', '?')
+            val start = match.range.first
+            val end = start + url.length
+            append(text.substring(last, start))
+            pushStringAnnotation(LINK_TAG, url)
+            withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) {
+                append(text.substring(start, end))
+            }
+            pop()
+            last = end
+        }
+        append(text.substring(last))
+    }
+
 @Composable
 private fun Bubble(message: MessageEntity) {
     val isUser = message.role == ROLE_USER
+    val uriHandler = LocalUriHandler.current
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(message.text, linkColor) { withLinks(message.text, linkColor) }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
@@ -180,7 +216,27 @@ private fun Bubble(message: MessageEntity) {
             color = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
-            SelectionContainer { Text(message.text, modifier = Modifier.padding(12.dp)) }
+            SelectionContainer {
+                Text(
+                    annotated,
+                    onTextLayout = { layout = it },
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .pointerInput(annotated) {
+                            detectTapGestures { position ->
+                                val result = layout ?: return@detectTapGestures
+                                val offset = result.getOffsetForPosition(position)
+                                annotated.getStringAnnotations(LINK_TAG, offset, offset).firstOrNull()?.let { link ->
+                                    try {
+                                        uriHandler.openUri(link.item)
+                                    } catch (e: Exception) {
+                                        // Нет приложения для открытия ссылки: просто ничего не делаем.
+                                    }
+                                }
+                            }
+                        },
+                )
+            }
         }
     }
 }

@@ -11,6 +11,8 @@ import javax.net.ssl.HttpsURLConnection
 
 data class SearchHit(val title: String, val url: String, val published: String, val text: String)
 
+data class ProxyConfig(val endpoint: String, val token: String)
+
 private const val MAX_PAGE_CHARS = 2_500
 
 sealed interface SearchResult {
@@ -193,9 +195,14 @@ internal fun buildTavilySearchRequest(
     )
 }
 
-class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
+class TavilySearch(
+    private val keyProvider: () -> String?,
+    private val proxyConfigProvider: () -> ProxyConfig? = { null },
+) : WebSearch {
 
     override fun search(query: String): SearchResult {
+        val proxyConfig = proxyConfigProvider()
+        if (proxyConfig != null) return requestProxy(query, proxyConfig)
         val key = keyProvider()?.trim().orEmpty()
         if (key.isEmpty()) return SearchResult.Failure("ключ поиска Tavily не задан")
         return try {
@@ -267,6 +274,57 @@ class TavilySearch(private val keyProvider: () -> String?) : WebSearch {
             )
         } catch (_: JSONException) {
             SearchResult.Failure("сервис поиска прислал непонятный ответ")
+        }
+    }
+
+
+    /** Выполняет поиск через наш Cloudflare Worker, не обращаясь к Tavily с телефона. */
+    private fun requestProxy(query: String, config: ProxyConfig): SearchResult {
+        val endpoint = try {
+            URL(config.endpoint.trim())
+        } catch (_: Exception) {
+            return SearchResult.Failure("неверный адрес прокси")
+        }
+        val token = config.token.trim()
+        if (endpoint.protocol != "https" || endpoint.host.isBlank() || token.isBlank()) {
+            return SearchResult.Failure("укажите HTTPS-адрес прокси и токен в настройках поиска")
+        }
+        val connection = endpoint.openConnection() as? HttpsURLConnection
+            ?: return SearchResult.Failure("прокси должен использовать HTTPS")
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("User-Agent", "Zhorik-Android/0.5.7")
+            connection.outputStream.use {
+                it.write(JSONObject().put("query", query).toString().toByteArray(Charsets.UTF_8))
+            }
+            val code = connection.responseCode
+            val body = readBody(connection, error = code !in 200..299)
+            if (code !in 200..299) {
+                val error = try { JSONObject(body).optString("error") } catch (_: Exception) { "" }
+                return SearchResult.Failure(
+                    when (code) {
+                        401 -> "прокси отклонил токен авторизации"
+                        429 -> "превышен лимит запросов прокси"
+                        503 -> "прокси не настроен: проверьте секреты Cloudflare"
+                        else -> "ошибка прокси HTTP $code" + if (error.isBlank()) "" else ": $error"
+                    }
+                )
+            }
+            return parseSearchResponse(body)
+        } catch (e: Exception) {
+            val detail = e.message.orEmpty()
+                .replace(token, "[секрет скрыт]")
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .take(160)
+            return SearchResult.Failure("не удалось связаться с прокси" + if (detail.isBlank()) "" else ": $detail")
+        } finally {
+            connection.disconnect()
         }
     }
 
