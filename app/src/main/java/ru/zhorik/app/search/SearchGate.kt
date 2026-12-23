@@ -13,15 +13,33 @@ object SearchGate {
         "на этой неделе", "в этом году", "в этом месяце", "2025", "2026", "2027",
         "последн", "свеж", "актуальн", "текущ",
         "курс", "котировк", "акции", "биткоин", "биткойн", "нефт", "бензин",
-        "цена", "цены", "цен", "стоимост", "сколько стоит", "отзыв", "обзор",
+        "цена", "цены", "стоимост", "сколько стоит", "отзыв", "обзор",
         "кто сейчас", "президент", "премьер", "чемпион", "кто выиграл", "кто победил",
         "результат матч", "счет матч", "выйдет", "вышел", "вышла", "вышло", "релиз",
         "расписан", "пробки", "афиш", "режим работы", "до скольки", "работает ли", "открыт ли",
         "в интернете", "в сети", "найди", "поищи", "загугли", "гугли", "гугл", "яндекс",
     )
 
+    private val followUpStarts = listOf("а ", "и ", "ну ", "тогда ")
+
+    private fun normalize(text: String): String =
+        text.lowercase().replace('ё', 'е').trim().trimStart { !it.isLetterOrDigit() }
+
     fun needsFreshInfo(text: String): Boolean {
-        val s = text.lowercase().replace('ё', 'е')
+        val s = normalize(text)
         return markers.any { it in s }
     }
+
+    /**
+     * Короткое уточнение после ответа с поиском («а в Казани?»): в нём нет ключевых слов,
+     * но ищется то же самое. Любой новый вопрос без «а», «и», «ну» в начале уточнением не считается.
+     */
+    private fun isFollowUp(text: String): Boolean {
+        val s = normalize(text)
+        val words = s.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return words.size <= 6 && followUpStarts.any { s.startsWith(it) }
+    }
+
+    fun allowSearch(question: String, previousAnswerHadSources: Boolean): Boolean =
+        needsFreshInfo(question) || (previousAnswerHadSources && isFollowUp(question))
 }

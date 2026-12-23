@@ -20,4 +20,12 @@ class SearchGateTest {
         assertFalse(SearchGate.needsFreshInfo("Сколько будет 12 на 12"))
         assertFalse(SearchGate.needsFreshInfo("Привет, как дела?"))
     }
+
+    @Test
+    fun followUpAfterSearchAnswerAllowsSearchOnlyForShortContinuations() {
+        assertTrue(SearchGate.allowSearch("А в Казани?", previousAnswerHadSources = true))
+        assertFalse(SearchGate.allowSearch("А в Казани?", previousAnswerHadSources = false))
+        assertFalse(SearchGate.allowSearch("Расскажи анекдот", previousAnswerHadSources = true))
+        assertFalse(SearchGate.allowSearch("Анекдот", previousAnswerHadSources = true))
+    }
 }
